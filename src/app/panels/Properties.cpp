@@ -269,6 +269,7 @@ void characterProperties(Editor &ed, int index)
     inputString("Name", c.name);
     track(ed);
     colourEdit(ed, "Colour", c.colour);
+    colourEdit(ed, "Trim colour", c.trimColour);
     dragVec3(ed, "Position", c.position, 0.01f);
     float yawDeg = c.yaw / kDeg;
     if (ImGui::SliderFloat("Facing", &yawDeg, -180.0f, 180.0f, "%.0f deg"))

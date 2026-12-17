@@ -29,6 +29,7 @@ private:
     const Mesh &propMesh(const PropInstance &p);
 
     std::array<Mesh, kNumParts> mBody;
+    std::array<Mesh, kNumParts> mTrim;
     std::array<std::vector<Mesh>, kNumParts> mCollision;
     std::map<std::tuple<int, float, float, float>, std::unique_ptr<Mesh>> mProps;
 };

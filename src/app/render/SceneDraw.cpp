@@ -35,9 +35,12 @@ void push(RenderList &out, const Mesh &mesh, const Mat44 &model, Vec4 colour)
 void SceneDraw::init()
 {
     const CharacterDef &def = standardCharacter();
-    std::array<MeshData, kNumParts> body = mannequinMeshes(def);
-    for (int i = 0; i < kNumParts; ++i)
-        mBody[i].upload(body[i]);
+    MannequinMeshes mannequin = mannequinMeshes(def);
+    for (int i = 0; i < kNumParts; ++i) {
+        mBody[i].upload(mannequin.body[i]);
+        if (!mannequin.trim[i].indices.empty())
+            mTrim[i].upload(mannequin.trim[i]);
+    }
     for (int i = 0; i < kNumParts; ++i) {
         for (const ShapeDef &s : def.parts[i].shapes) {
             MeshData d;
@@ -86,24 +89,31 @@ void SceneDraw::addFrame(RenderList &out, const Scene &scene, const FrameState &
     const Vec4 highlight(1.0f, 0.78f, 0.35f, 1.0f);
     for (size_t c = 0; c < frame.characters.size() && c < scene.characters.size(); ++c) {
         Vec4 base = colourFromAbgr(scene.characters[c].colour | 0xff000000u);
-        if (opt.ghostAlpha > 0)
+        Vec4 trimBase = colourFromAbgr(scene.characters[c].trimColour | 0xff000000u);
+        if (opt.ghostAlpha > 0) {
             base = Vec4(base.GetX(), base.GetY(), base.GetZ(), opt.ghostAlpha);
+            trimBase = Vec4(trimBase.GetX(), trimBase.GetY(), trimBase.GetZ(), opt.ghostAlpha);
+        }
         bool selected = int(c) == opt.selectedCharacter;
         for (int p = 0; p < kNumParts; ++p) {
             const BodyXform &x = frame.characters[c][p];
             Mat44 model = Mat44::sRotationTranslation(x.rot, x.pos);
-            Vec4 colour = base;
             bool hovered = opt.hovered.kind == ObjectRef::Kind::Character && opt.hovered.index == int(c) &&
                            (opt.hovered.part < 0 || opt.hovered.part == p);
-            if (hovered)
-                colour = tint(colour, 0.45f, highlight);
-            else if (selected && opt.ghostAlpha <= 0)
-                colour = tint(colour, 0.12f, white);
+            auto shade = [&](Vec4 colour) {
+                if (hovered)
+                    return tint(colour, 0.45f, highlight);
+                if (selected && opt.ghostAlpha <= 0)
+                    return tint(colour, 0.12f, white);
+                return colour;
+            };
             if (opt.showCollision) {
                 for (const Mesh &m : mCollision[p])
-                    push(out, m, model, colour);
+                    push(out, m, model, shade(base));
             } else {
-                push(out, mBody[p], model, colour);
+                push(out, mBody[p], model, shade(base));
+                if (mTrim[p].valid())
+                    push(out, mTrim[p], model, shade(trimBase));
             }
         }
     }
