@@ -127,6 +127,7 @@ void ViewportPanel::buildRenderList(const Editor &ed, SceneDraw &sceneDraw, Rend
     opt.selectedProp = ed.selection.kind == Selection::Kind::Prop ? ed.selection.index : -1;
     opt.hovered = mHovered;
     opt.showDebug = ed.showDebug;
+    opt.showCollision = ed.showCollision;
     sceneDraw.addFrame(out, scene, *f, opt);
 
     if (!ed.live) {
@@ -136,6 +137,7 @@ void ViewportPanel::buildRenderList(const Editor &ed, SceneDraw &sceneDraw, Rend
                 break;
             SceneDrawOptions ghost;
             ghost.showDebug = false;
+            ghost.showCollision = ed.showCollision;
             ghost.ghostAlpha = 0.28f / float(k);
             sceneDraw.addFrame(out, scene, *g, ghost);
         }

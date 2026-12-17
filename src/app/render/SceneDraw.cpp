@@ -1,6 +1,7 @@
 #include "render/SceneDraw.h"
 
 #include "character/StandardCharacter.h"
+#include "render/CharacterMesh.h"
 
 #include <algorithm>
 #include <cmath>
@@ -34,6 +35,9 @@ void push(RenderList &out, const Mesh &mesh, const Mat44 &model, Vec4 colour)
 void SceneDraw::init()
 {
     const CharacterDef &def = standardCharacter();
+    std::array<MeshData, kNumParts> body = mannequinMeshes(def);
+    for (int i = 0; i < kNumParts; ++i)
+        mBody[i].upload(body[i]);
     for (int i = 0; i < kNumParts; ++i) {
         for (const ShapeDef &s : def.parts[i].shapes) {
             MeshData d;
@@ -48,7 +52,7 @@ void SceneDraw::init()
                 d = boxMesh(s.a, s.halfExtent);
                 break;
             }
-            mParts[i].emplace_back(d);
+            mCollision[i].emplace_back(d);
         }
     }
 }
@@ -95,8 +99,12 @@ void SceneDraw::addFrame(RenderList &out, const Scene &scene, const FrameState &
                 colour = tint(colour, 0.45f, highlight);
             else if (selected && opt.ghostAlpha <= 0)
                 colour = tint(colour, 0.12f, white);
-            for (const Mesh &m : mParts[p])
-                push(out, m, model, colour);
+            if (opt.showCollision) {
+                for (const Mesh &m : mCollision[p])
+                    push(out, m, model, colour);
+            } else {
+                push(out, mBody[p], model, colour);
+            }
         }
     }
 

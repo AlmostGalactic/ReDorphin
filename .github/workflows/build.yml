@@ -19,18 +19,21 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
-            libgl-dev libwayland-dev libxkbcommon-dev wayland-protocols
+            libgl-dev libwayland-dev libxkbcommon-dev wayland-protocols gdb
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config RelWithDebInfo --parallel
 
       - name: Self-test
         shell: bash
         run: |
-          cli=build/redorphin-cli
-          [ -f build/Release/redorphin-cli.exe ] && cli=build/Release/redorphin-cli.exe
-          $cli selftest
-          $cli scenario all
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            run="gdb -q -batch -return-child-result -ex run -ex bt --args build/redorphin-cli"
+          else
+            run=build/RelWithDebInfo/redorphin-cli.exe
+          fi
+          $run selftest
+          $run scenario all

@@ -24,7 +24,7 @@ struct CharacterInstance {
     Vec3 velocity = Vec3::sZero();
     Material material = Material::Skin;
     float muscleTone = 0.08f;      // resting stiffness when no behaviour drives a joint
-    uint32_t colour = 0xff8fb4d8;
+    uint32_t colour = 0xffc8c8c8;
 };
 
 struct PropInstance {

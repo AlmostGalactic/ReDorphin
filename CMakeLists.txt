@@ -97,6 +97,7 @@ if(REDORPHIN_BUILD_APP)
         src/app/Editor.cpp
         src/app/FileDialog.cpp
         src/app/Theme.cpp
+        src/app/render/CharacterMesh.cpp
         src/app/render/GL.cpp
         src/app/render/Meshes.cpp
         src/app/render/Renderer.cpp

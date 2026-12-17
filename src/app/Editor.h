@@ -33,6 +33,7 @@ public:
     Simulator liveSim;
 
     bool showDebug = true;
+    bool showCollision = false;
     bool followCharacter = false;
     bool shadows = true;
     int onionSkins = 0;

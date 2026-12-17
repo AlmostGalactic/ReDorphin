@@ -13,7 +13,7 @@ struct SceneDrawOptions {
     int selectedProp = -1;
     ObjectRef hovered;
     bool showDebug = true;
-    bool showContacts = false;
+    bool showCollision = false;
     float ghostAlpha = 0.0f; // > 0 draws the frame as a translucent ghost instead
 };
 
@@ -28,7 +28,8 @@ public:
 private:
     const Mesh &propMesh(const PropInstance &p);
 
-    std::array<std::vector<Mesh>, kNumParts> mParts;
+    std::array<Mesh, kNumParts> mBody;
+    std::array<std::vector<Mesh>, kNumParts> mCollision;
     std::map<std::tuple<int, float, float, float>, std::unique_ptr<Mesh>> mProps;
 };
 

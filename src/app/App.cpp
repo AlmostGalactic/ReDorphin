@@ -241,6 +241,7 @@ void App::menuBar()
     }
     if (ImGui::BeginMenu("View")) {
         ImGui::MenuItem("Behaviour debug drawing", nullptr, &mEditor.showDebug);
+        ImGui::MenuItem("Collision shapes", nullptr, &mEditor.showCollision);
         ImGui::MenuItem("Shadows", nullptr, &mEditor.shadows);
         ImGui::MenuItem("Follow character", nullptr, &mEditor.followCharacter);
         bool onion = mEditor.onionSkins > 0;

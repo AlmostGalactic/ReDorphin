@@ -12,7 +12,7 @@ namespace {
 constexpr size_t kMaxUndo = 200;
 constexpr int kMaxLiveFrames = 60 * 60 * 10;
 
-const uint32_t kCharacterColours[] = {0xff8fb4d8, 0xff7fc79a, 0xffd8a07a, 0xffb48fd8, 0xff7ad0d8, 0xffd87a9e};
+const uint32_t kCharacterColours[] = {0xffc8c8c8, 0xff7fc79a, 0xffd8a07a, 0xffb48fd8, 0xff7ad0d8, 0xffd87a9e};
 
 // Drops references to a removed object and renumbers the ones after it.
 void removeRefs(EventDef &e, ObjectRef::Kind kind, int index)
