@@ -1,0 +1,47 @@
+#pragma once
+
+#include "behaviours/Behaviour.h"
+
+namespace rd {
+
+struct StandState {
+    bool feetDown[2] = {false, false};
+    bool upright = false;
+    Vec3 com = Vec3::sZero();
+    Vec3 comVel = Vec3::sZero();
+    Vec3 capture = Vec3::sZero();  // where the body would come to rest over (instantaneous capture point)
+    Vec3 support = Vec3::sZero();  // centre of the feet in contact
+    Vec3 target = Vec3::sZero();   // where the controller wants the capture point
+    Vec3 error = Vec3::sZero();    // capture - target, horizontal
+    float imbalance = 0.0f;        // |error| in metres
+    float ground = 0.0f;
+
+    bool anyFootDown() const { return feetDown[0] || feetDown[1]; }
+    bool bothFeetDown() const { return feetDown[0] && feetDown[1]; }
+};
+
+// Keeps a character standing by driving the legs so the pelvis sits upright above the feet,
+// shifting it against the capture-point error. All support comes from joint torques acting
+// through the feet; nothing pushes the body from outside.
+class StandingController {
+public:
+    float pelvisHeight = 1.0f;   // 0 = deep knee bend, 1 = nearly straight legs
+    Vec3 comOffset = Vec3::sZero();
+    float pitchOffset = 0.0f;
+    float legStiffness = 0.9f;
+    float trunkStiffness = 0.75f;
+    float feedback = 1.0f;
+    Vec3 extraMassPos = Vec3::sZero(); // carried props, folded into the centre of mass
+    float extraMass = 0.0f;
+
+    StandState measure(const SimCharacter &ch) const;
+
+    // Drives the legs in contact (or `stance` only, if set) and the trunk.
+    void drive(SimCharacter &ch, Muscles &m, const StandState &s, int stanceOnly = -1, float lean = 0.0f);
+
+    Quat heading = Quat::sIdentity();
+    bool headingSet = false;
+    void updateHeading(const SimCharacter &ch, float dt, bool locked);
+};
+
+} // namespace rd

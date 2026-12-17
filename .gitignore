@@ -1,0 +1,8 @@
+build/
+out/
+.vs/
+.vscode/
+.idea/
+*.user
+redorphin-layout.ini
+imgui.ini

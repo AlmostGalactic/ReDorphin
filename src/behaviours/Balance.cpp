@@ -1,0 +1,748 @@
+#include "behaviours/Falling.h"
+#include "behaviours/Motor.h"
+#include "behaviours/Oscillators.h"
+#include "behaviours/Registry.h"
+#include "behaviours/Standing.h"
+
+#include <cmath>
+
+namespace rd {
+
+using namespace control;
+
+namespace {
+constexpr float kGravity = 9.81f;
+
+float legLength(const CharacterDef &def)
+{
+    Limb l = legOf(Side::Left);
+    return (def.part(l.lower).pivot - def.part(l.upper).pivot).Length() +
+           (def.part(l.end).pivot - def.part(l.lower).pivot).Length();
+}
+
+Vec3 ankleAboveSole(const CharacterDef &def)
+{
+    return def.part(Part::LeftFoot).pivot - restSoleCentre(def, Side::Left);
+}
+} // namespace
+
+void StandingController::updateHeading(const SimCharacter &ch, float dt, bool locked)
+{
+    Quat now = ch.heading();
+    if (!headingSet) {
+        heading = now;
+        headingSet = true;
+        return;
+    }
+    if (!locked)
+        heading = slerp(heading, now, clamp01(dt * 2.0f));
+}
+
+StandState StandingController::measure(const SimCharacter &ch) const
+{
+    StandState s;
+    s.feetDown[0] = ch.footOnGround(Side::Left);
+    s.feetDown[1] = ch.footOnGround(Side::Right);
+    float m = ch.totalMass();
+    s.com = ch.centreOfMass();
+    if (extraMass > 0)
+        s.com = (s.com * m + extraMassPos * extraMass) / (m + extraMass);
+    s.comVel = ch.centreOfMassVelocity();
+
+    Vec3 soles[2] = {soleCentre(ch, Side::Left), soleCentre(ch, Side::Right)};
+    int n = 0;
+    Vec3 sum = Vec3::sZero();
+    for (int i = 0; i < 2; ++i) {
+        if (s.feetDown[i]) {
+            sum += soles[i];
+            ++n;
+        }
+    }
+    s.support = n ? sum / float(n) : (soles[0] + soles[1]) * 0.5f;
+    s.ground = s.support.GetY();
+
+    float h = std::max(0.3f, s.com.GetY() - s.ground);
+    float omega = std::sqrt(kGravity / h);
+    s.capture = horizontal(s.com + s.comVel / omega);
+
+    Vec3 fwd = heading * Vec3::sAxisZ();
+    s.target = horizontal(s.support) + comOffset * 0.15f + fwd * (pitchOffset * 0.15f);
+    s.error = s.capture - s.target;
+    s.imbalance = s.error.Length();
+    float pelvisAbove = ch.pivot(Part::Pelvis).GetY() - s.ground;
+    s.upright = trunkTilt(ch) < 0.75f && pelvisAbove > 0.55f;
+    return s;
+}
+
+void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s, int stanceOnly, float lean)
+{
+    const CharacterDef &def = ch.def();
+    Quat rp = (heading * Quat::sRotation(Vec3::sAxisX(), lean)).Normalized();
+    // On one leg, solve against a pelvis between where it is and where it should be. Solving
+    // against the ideal pelvis alone swings the planted leg by the whole trunk error and kicks
+    // the foot off the ground instead of righting the trunk.
+    if (stanceOnly >= 0)
+        rp = slerp(ch.rotation(Part::Pelvis), rp, 0.4f).Normalized();
+    Vec3 pelvisNow = ch.pivot(Part::Pelvis);
+
+    Vec3 shift = -s.error * (0.9f * feedback);
+    float len = shift.Length();
+    if (len > 0.15f)
+        shift *= 0.15f / len;
+
+    float ankles = 0;
+    int n = 0;
+    for (Side side : {Side::Left, Side::Right}) {
+        if (stanceOnly >= 0 && int(side) != stanceOnly)
+            continue;
+        ankles += ch.pivot(legOf(side).end).GetY();
+        ++n;
+    }
+    ankles /= float(std::max(n, 1));
+    const PartDef &pelvis = def.part(Part::Pelvis);
+    float hipToPelvis = pelvis.pivot.GetY() - def.part(Part::LeftUpperLeg).pivot.GetY();
+    float height = ankles + legLength(def) * lerp(0.80f, 0.985f, pelvisHeight) + hipToPelvis;
+    Vec3 desired(pelvisNow.GetX() + shift.GetX(), height, pelvisNow.GetZ() + shift.GetZ());
+
+    for (Side side : {Side::Left, Side::Right}) {
+        if (stanceOnly >= 0 && int(side) != stanceOnly)
+            continue;
+        Limb l = legOf(side);
+        Vec3 hip = desired + rp * (def.part(l.upper).pivot - pelvis.pivot);
+        TwoBoneResult ik = solveTwoBone(def, l, rp, hip, ch.pivot(l.end), heading * Vec3::sAxisZ(), 0.995f);
+        Quat shank = rp * ik.upperLocal * ik.lowerLocal;
+        Quat foot = yawOnly(ch.rotation(l.end));
+        m.drive(l.upper, ik.upperLocal, legStiffness);
+        m.drive(l.lower, ik.lowerLocal, legStiffness);
+        m.drive(l.end, localFor(shank, foot), legStiffness * 0.9f);
+    }
+    for (Part p : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
+        m.drive(p, Quat::sIdentity(), trunkStiffness);
+    m.drive(Part::Neck, Quat::sIdentity(), trunkStiffness * 0.6f);
+    m.drive(Part::Head, Quat::sIdentity(), trunkStiffness * 0.5f);
+}
+
+namespace {
+
+void balanceArms(SimCharacter &ch, Muscles &m, const StandingController &ctrl, const StandState &s, float strength)
+{
+    // Arms go out against the direction of imbalance, like someone on a narrow beam.
+    Quat inv = ctrl.heading.Conjugated();
+    Vec3 e = inv * s.error;
+    float lateral = std::clamp(e.GetX() * 6.0f, -1.0f, 1.0f);
+    float fore = std::clamp(e.GetZ() * 5.0f, -1.0f, 1.0f);
+    for (Side side : {Side::Left, Side::Right}) {
+        Limb l = armOf(side);
+        bool left = side == Side::Left;
+        float out = 0.12f + 0.9f * std::max(0.0f, left ? -lateral : lateral) + 0.3f * std::fabs(fore);
+        Quat shoulder = Quat::sRotation(Vec3::sAxisZ(), out) * Quat::sRotation(Vec3::sAxisX(), 0.5f * fore);
+        if (!left)
+            shoulder = mirrorQuat(shoulder);
+        m.drive(l.upper, shoulder, strength);
+        m.drive(l.lower, Quat::sRotation(-Vec3::sAxisX(), 0.3f), strength * 0.7f);
+        m.drive(l.shoulderOrHip, Quat::sIdentity(), strength * 0.6f);
+        m.drive(l.end, Quat::sIdentity(), strength * 0.3f);
+    }
+    (void)ch;
+}
+
+// Protective stepping. Picks the foot to move, places it under where the body is heading and
+// repeats until the character is back in balance or runs out of steps.
+class Stepper {
+public:
+    int maxSteps = 5;
+    bool windmill = true;
+    bool squarely = false;
+    float armsSpeed = 0.8f;
+    float armsStrength = 0.6f;
+    float threshold = 0.15f;
+    bool predictGround = true;
+    float groundHeight = 0.0f;
+
+    bool done = false;
+    bool failed = false;
+    int steps = 0;
+
+    void begin(SimCharacter &ch, StandingController &ctrl, const StandState &s)
+    {
+        done = failed = false;
+        steps = 0;
+        mTime = 0;
+        plan(ch, ctrl, s, -1);
+    }
+
+    void update(BehaviourContext &ctx, Muscles &m, StandingController &ctrl)
+    {
+        SimCharacter &ch = ctx.ch;
+        mTime += ctx.dt;
+        mPhase += ctx.dt;
+        ctrl.updateHeading(ch, ctx.dt, squarely);
+        StandState s = ctrl.measure(ch);
+        if (!s.upright) {
+            failed = true;
+            return;
+        }
+
+        float tau = clamp01(mPhase / mDuration);
+        // Keep re-aiming while the foot is still in the air; the capture point keeps moving.
+        if (tau < 0.85f) {
+            Vec3 aim = landing(ch, ctrl, s, mSwing, (1.0f - tau) * mDuration);
+            mTo = mTo + (aim - mTo) * 0.3f;
+        }
+        float travel = smoothstep(clamp01(tau * 1.35f));
+        Vec3 sole = mFrom + (mTo - mFrom) * travel;
+        sole += Vec3(0, 0.12f * std::sin(kPi * std::min(tau * 1.15f, 1.0f)) + 0.01f, 0);
+        Vec3 ankle = sole + ctrl.heading * ankleAboveSole(ch.def());
+        Limb l = legOf(mSwing);
+        Quat pelvisRot = ch.rotation(Part::Pelvis);
+        TwoBoneResult ik = legTo(ch, mSwing, ankle, ctrl.heading * Vec3::sAxisZ(), 0.99f);
+        Quat shank = pelvisRot * ik.upperLocal * ik.lowerLocal;
+        Quat foot = ctrl.heading * Quat::sRotation(Vec3::sAxisX(), -0.15f * std::sin(kPi * tau));
+        m.drive(l.upper, ik.upperLocal, 1.1f);
+        m.drive(l.lower, ik.lowerLocal, 1.0f);
+        m.drive(l.end, localFor(shank, foot), 0.6f);
+
+        // Stance leg holds the pelvis up and the trunk leaning slightly against the fall.
+        StandingController stance = ctrl;
+        stance.feedback = 0.0f;
+        stance.legStiffness = 1.0f;
+        stance.trunkStiffness = 0.9f;
+        stance.pelvisHeight = std::min(ctrl.pelvisHeight, 0.7f);
+        float fwdError = s.error.Dot(ctrl.heading * Vec3::sAxisZ());
+        stance.drive(ch, m, s, int(mStance), -std::clamp(fwdError * 0.8f, -0.2f, 0.2f));
+
+        if (windmill) {
+            WindmillArms arms;
+            arms.velocity = 0.4f + 0.6f * armsSpeed;
+            arms.shoulderAmp = 0.5f;
+            arms.drive(m, mTime, armsStrength, clamp01(mTime / 0.2f));
+        } else {
+            balanceArms(ch, m, ctrl, s, muscle(armsStrength) * 0.6f);
+        }
+
+        float miss = horizontal(soleCentre(ch, mSwing) - mTo).Length();
+        bool landed = tau >= 1.0f || (tau > 0.6f && ch.footOnGround(mSwing) && miss < 0.15f) ||
+                      (tau > 0.85f && ch.footOnGround(mSwing));
+        if (!landed)
+            return;
+        ++steps;
+        StandState after = ctrl.measure(ch);
+        if (after.imbalance < threshold * 0.7f && horizontal(after.comVel).Length() < 0.5f) {
+            done = true;
+            return;
+        }
+        if (steps >= maxSteps) {
+            failed = true;
+            return;
+        }
+        plan(ch, ctrl, after, int(mSwing));
+    }
+
+private:
+    // Where the swing foot should land so that, at touchdown, it sits just beyond the capture
+    // point. With the stance foot as the pivot the capture point runs away exponentially:
+    // xi(t) = p + (xi0 - p) * exp(omega * t).
+    Vec3 landing(SimCharacter &ch, StandingController &ctrl, const StandState &s, Side swing, float remaining)
+    {
+        Side stanceSide = swing == Side::Left ? Side::Right : Side::Left;
+        Vec3 st = soleCentre(ch, stanceSide);
+        float h = std::max(0.5f, s.com.GetY() - st.GetY());
+        float omega = std::sqrt(kGravity / h);
+        Vec3 xi = s.capture;
+        Vec3 predicted = horizontal(st) + (xi - horizontal(st)) * std::exp(omega * std::max(remaining, 0.0f));
+        Vec3 dir = (predicted - horizontal(st)).NormalizedOr(ctrl.heading * Vec3::sAxisZ());
+        float speed = horizontal(s.comVel).Length();
+        Vec3 land = predicted + dir * (0.05f + 0.08f * speed);
+
+        // Land outside the capture point sideways so the next step has something to push
+        // against, never cross the legs, and never step further than a leg can reach.
+        Vec3 left = ctrl.heading * Vec3::sAxisX();
+        float side = swing == Side::Left ? 1.0f : -1.0f;
+        float beyond = (land - predicted).Dot(left) * side;
+        if (beyond < 0.14f)
+            land += left * ((0.14f - beyond) * side);
+        Vec3 d = horizontal(land - st);
+        float out = d.Dot(left) * side;
+        if (out < 0.15f)
+            d += left * ((0.15f - out) * side);
+        if (d.Length() > 0.72f)
+            d = d.Normalized() * 0.72f;
+        float ground = predictGround ? st.GetY() : groundHeight;
+        return Vec3(st.GetX() + d.GetX(), ground, st.GetZ() + d.GetZ());
+    }
+
+    void plan(SimCharacter &ch, StandingController &ctrl, const StandState &s, int lastSwing)
+    {
+        Vec3 fwd = ctrl.heading * Vec3::sAxisZ();
+        Vec3 left = ctrl.heading * Vec3::sAxisX();
+        Vec3 soles[2] = {soleCentre(ch, Side::Left), soleCentre(ch, Side::Right)};
+
+        Side swing;
+        float lateral = s.error.Dot(left);
+        if (lastSwing >= 0) {
+            swing = lastSwing == 0 ? Side::Right : Side::Left;
+        } else if (std::fabs(lateral) > 0.6f * std::fabs(s.error.Dot(fwd))) {
+            swing = lateral > 0 ? Side::Left : Side::Right;
+        } else {
+            // Step with the foot further from where the body is heading (the trailing foot).
+            float dl = horizontal(soles[0] - s.capture).LengthSq();
+            float dr = horizontal(soles[1] - s.capture).LengthSq();
+            swing = dl > dr ? Side::Left : Side::Right;
+        }
+        mDuration = 0.3f;
+        mTo = landing(ch, ctrl, s, swing, mDuration);
+        mFrom = soles[int(swing)];
+        mSwing = swing;
+        mStance = swing == Side::Left ? Side::Right : Side::Left;
+        mPhase = 0;
+        float dist = horizontal(mTo - mFrom).Length();
+        mDuration = 0.24f + 0.12f * clamp01(dist / 0.6f);
+    }
+
+    Side mSwing = Side::Left;
+    Side mStance = Side::Right;
+    Vec3 mFrom = Vec3::sZero();
+    Vec3 mTo = Vec3::sZero();
+    float mPhase = 0.0f;
+    float mDuration = 0.3f;
+    float mTime = 0.0f;
+};
+
+class Balance : public Behaviour {
+public:
+    explicit Balance(bool props = false) : mProps(props) {}
+
+    void update(BehaviourContext &ctx, Muscles &m) override
+    {
+        SimCharacter &ch = ctx.ch;
+        const ParamValues &p = ctx.p;
+        mCtrl.pelvisHeight = p.get("Pelvis height", 1.0f);
+        mCtrl.comOffset = Vec3(p.get("Centre of mass offset X"), 0, p.get("Centre of mass offset Z"));
+        mCtrl.pitchOffset = p.get("Pitch offset");
+        if (mProps)
+            foldProps(ctx);
+
+        if (mState == State::Waiting) {
+            mCtrl.updateHeading(ch, ctx.dt, false);
+            StandState s = mCtrl.measure(ch);
+            if (!s.anyFootDown() || !s.upright)
+                return;
+            mState = State::Balancing;
+        }
+        if (mState == State::Failed)
+            return;
+
+        mCtrl.updateHeading(ch, ctx.dt, false);
+        StandState s = mCtrl.measure(ch);
+        float threshold = p.get("Balance threshold", 0.15f);
+
+        if (mState == State::Balancing) {
+            if (!s.upright || !s.anyFootDown()) {
+                mState = State::Failed;
+                return;
+            }
+            if (threshold < 0.999f && s.imbalance > threshold) {
+                mStepper.threshold = threshold;
+                mStepper.begin(ch, mCtrl, s);
+                mState = State::Stepping;
+            } else {
+                mCtrl.drive(ch, m, s);
+                if (p.flag("Use arms"))
+                    balanceArms(ch, m, mCtrl, s, 0.35f);
+                else
+                    m.drivePose(relaxedStandingPose(), armsMask(), 0.3f);
+                return;
+            }
+        }
+        mStepper.update(ctx, m, mCtrl);
+        if (mStepper.done)
+            mState = State::Balancing;
+        else if (mStepper.failed)
+            mState = State::Failed;
+    }
+
+private:
+    void foldProps(BehaviourContext &ctx)
+    {
+        mCtrl.extraMass = 0;
+        Vec3 sum = Vec3::sZero();
+        for (const ObjectRef &r : ctx.p.list("Props")) {
+            Vec3 pos, vel;
+            float mass = ctx.world.objectMass(r);
+            if (mass > 0 && ctx.world.objectState(r, pos, vel)) {
+                sum += pos * mass;
+                mCtrl.extraMass += mass;
+            }
+        }
+        if (mCtrl.extraMass > 0)
+            mCtrl.extraMassPos = sum / mCtrl.extraMass;
+    }
+
+    enum class State { Waiting, Balancing, Stepping, Failed } mState = State::Waiting;
+    bool mProps;
+    StandingController mCtrl;
+    Stepper mStepper;
+};
+
+class BalanceWithProps : public Balance {
+public:
+    BalanceWithProps() : Balance(true) {}
+};
+
+class Stagger : public Behaviour {
+public:
+    void update(BehaviourContext &ctx, Muscles &m) override
+    {
+        SimCharacter &ch = ctx.ch;
+        const ParamValues &p = ctx.p;
+        mStepper.maxSteps = p.integer("Maximum steps");
+        mStepper.windmill = p.flag("Apply arms windmill");
+        mStepper.squarely = p.flag("Stagger squarely");
+        mStepper.armsSpeed = p.get("Arms speed");
+        mStepper.armsStrength = p.get("Arms strength");
+        mStepper.predictGround = p.flag("Predict ground height");
+        mStepper.groundHeight = p.get("Ground height");
+        if (mStepper.failed)
+            return;
+        if (!mStarted) {
+            mCtrl.updateHeading(ch, ctx.dt, false);
+            StandState s = mCtrl.measure(ch);
+            if (!s.anyFootDown() || !s.upright || s.imbalance < 0.08f)
+                return;
+            mStepper.threshold = 0.12f;
+            mStepper.begin(ch, mCtrl, s);
+            mStarted = true;
+        }
+        if (mStepper.done) {
+            // Back in balance: stand still until something knocks us off again.
+            mCtrl.updateHeading(ch, ctx.dt, false);
+            StandState s = mCtrl.measure(ch);
+            if (!s.upright)
+                return;
+            if (s.imbalance > 0.18f) {
+                mStepper.begin(ch, mCtrl, s);
+            } else {
+                mCtrl.drive(ch, m, s);
+                balanceArms(ch, m, mCtrl, s, 0.3f);
+                return;
+            }
+        }
+        mStepper.update(ctx, m, mCtrl);
+    }
+
+private:
+    bool mStarted = false;
+    StandingController mCtrl;
+    Stepper mStepper;
+};
+
+// Crouch, drive off both legs, then fly with the legs ready to land.
+class Jump : public Behaviour {
+public:
+    explicit Jump(bool dive = false) : mDive(dive) {}
+
+    void update(BehaviourContext &ctx, Muscles &m) override
+    {
+        SimCharacter &ch = ctx.ch;
+        const ParamValues &p = ctx.p;
+        float strength = p.get("Strength");
+        float timing = p.get("Jump timing");
+        mT += ctx.dt;
+        switch (mPhase) {
+        case Phase::Waiting: {
+            mCtrl.updateHeading(ch, ctx.dt, false);
+            StandState s = mCtrl.measure(ch);
+            float forwardSpeed = ch.centreOfMassVelocity().Dot(ch.forward());
+            if (!s.anyFootDown() || !s.upright || (mDive && forwardSpeed < 0.3f))
+                return;
+            next(Phase::Crouch);
+            [[fallthrough]];
+        }
+        case Phase::Crouch: {
+            StandState s = mCtrl.measure(ch);
+            float crouchTime = lerp(0.15f, 0.55f, timing);
+            mCtrl.pelvisHeight = lerp(1.0f, mDive ? 0.2f : 0.05f, smoothstep(mT / crouchTime));
+            mCtrl.comOffset = Vec3::sZero();
+            mCtrl.pitchOffset = 0.5f;
+            mCtrl.legStiffness = 0.9f;
+            mCtrl.drive(ch, m, s, -1, mDive ? 0.35f : 0.15f);
+            armsBack(m, smoothstep(mT / crouchTime));
+            if (mT >= crouchTime)
+                next(Phase::Launch);
+            break;
+        }
+        case Phase::Launch: {
+            float k = 1.0f + strength;
+            for (Side side : {Side::Left, Side::Right}) {
+                Limb l = legOf(side);
+                m.drive(l.upper, Quat::sRotation(Vec3::sAxisX(), mDive ? 0.15f : -0.1f), k);
+                m.drive(l.lower, Quat::sIdentity(), k);
+                m.drive(l.end, Quat::sRotation(Vec3::sAxisX(), 0.6f), k);
+            }
+            float lean = mDive ? 0.25f : 0.0f;
+            for (Part sp : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
+                m.drive(sp, Quat::sRotation(Vec3::sAxisX(), lean), 1.0f);
+            armsForward(m, mDive ? -2.7f : -2.2f, 0.9f);
+            if (mT > 0.2f || control::airborne(ch))
+                next(Phase::Flight);
+            break;
+        }
+        case Phase::Flight: {
+            if (mDive) {
+                armsForward(m, -2.8f, 0.7f);
+                for (Side side : {Side::Left, Side::Right}) {
+                    Limb l = legOf(side);
+                    m.drive(l.upper, Quat::sRotation(Vec3::sAxisX(), 0.2f), 0.7f);
+                    m.drive(l.lower, Quat::sRotation(Vec3::sAxisX(), 0.1f), 0.6f);
+                }
+                for (Part sp : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
+                    m.drive(sp, Quat::sRotation(Vec3::sAxisX(), -0.1f), 0.7f);
+            } else {
+                float tuck = smoothstep(mT / 0.15f) * (1.0f - smoothstep((mT - 0.25f) / 0.2f));
+                for (Side side : {Side::Left, Side::Right}) {
+                    Limb l = legOf(side);
+                    m.drive(l.upper, Quat::sRotation(Vec3::sAxisX(), -0.25f - 0.6f * tuck), 0.8f);
+                    m.drive(l.lower, Quat::sRotation(Vec3::sAxisX(), 0.3f + 0.8f * tuck), 0.8f);
+                    m.drive(l.end, Quat::sIdentity(), 0.6f);
+                }
+                for (Part sp : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
+                    m.drive(sp, Quat::sIdentity(), 0.7f);
+                armsForward(m, -0.6f, 0.5f);
+            }
+            bool down = ch.footOnGround(Side::Left) || ch.footOnGround(Side::Right);
+            if (mT > 0.1f && down && !mDive)
+                next(Phase::Land);
+            break;
+        }
+        case Phase::Land: {
+            mCtrl.updateHeading(ch, ctx.dt, false);
+            StandState s = mCtrl.measure(ch);
+            if (!s.upright)
+                return;
+            mCtrl.pelvisHeight = lerp(0.3f, 1.0f, smoothstep((mT - 0.1f) / 0.6f));
+            mCtrl.pitchOffset = 0.0f;
+            mCtrl.legStiffness = 0.85f;
+            mCtrl.drive(ch, m, s);
+            balanceArms(ch, m, mCtrl, s, 0.35f);
+            break;
+        }
+        }
+    }
+
+private:
+    enum class Phase { Waiting, Crouch, Launch, Flight, Land };
+
+    void next(Phase p)
+    {
+        mPhase = p;
+        mT = 0;
+    }
+
+    void armsBack(Muscles &m, float t)
+    {
+        Quat back = Quat::sRotation(Vec3::sAxisX(), 0.6f * t);
+        for (Side side : {Side::Left, Side::Right}) {
+            Limb l = armOf(side);
+            m.drive(l.upper, back, 0.6f);
+            m.drive(l.lower, Quat::sRotation(-Vec3::sAxisX(), 0.3f), 0.5f);
+        }
+    }
+
+    void armsForward(Muscles &m, float flex, float k)
+    {
+        for (Side side : {Side::Left, Side::Right}) {
+            Limb l = armOf(side);
+            Quat q = Quat::sRotation(Vec3::sAxisZ(), 0.15f) * Quat::sRotation(Vec3::sAxisX(), flex);
+            m.drive(l.upper, side == Side::Left ? q : mirrorQuat(q), k);
+            m.drive(l.lower, Quat::sRotation(-Vec3::sAxisX(), 0.15f), k * 0.8f);
+        }
+    }
+
+    bool mDive;
+    Phase mPhase = Phase::Waiting;
+    float mT = 0.0f;
+    StandingController mCtrl;
+};
+
+class JumpAndDive : public Jump {
+public:
+    JumpAndDive() : Jump(true) {}
+};
+
+class LandAndCrouch : public Behaviour {
+public:
+    void update(BehaviourContext &ctx, Muscles &m) override
+    {
+        SimCharacter &ch = ctx.ch;
+        const ParamValues &p = ctx.p;
+        float legs = muscle(p.get("Legs strength"));
+        if (mState == State::Waiting) {
+            if (!control::airborne(ch) || trunkTilt(ch) > 0.6f)
+                return;
+            mState = State::Airborne;
+            mT = 0;
+        }
+        mT += ctx.dt;
+        if (mState == State::Airborne) {
+            WindmillArms arms;
+            arms.velocity = 0.3f + 0.7f * p.get("Arms urgency");
+            arms.shoulderAmp = 0.35f;
+            arms.zxOffset = -0.3f;
+            arms.drive(m, mT, 0.5f, clamp01(mT / 0.2f));
+            for (Side side : {Side::Left, Side::Right}) {
+                Limb l = legOf(side);
+                m.drive(l.upper, Quat::sRotation(Vec3::sAxisX(), -0.35f), legs);
+                m.drive(l.lower, Quat::sRotation(Vec3::sAxisX(), 0.55f), legs);
+                m.drive(l.end, Quat::sRotation(Vec3::sAxisX(), -0.1f), legs * 0.7f);
+            }
+            for (Part sp : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
+                m.drive(sp, Quat::sIdentity(), 0.6f);
+            if (ch.footOnGround(Side::Left) || ch.footOnGround(Side::Right)) {
+                mState = State::Landed;
+                mT = 0;
+            }
+            return;
+        }
+        mCtrl.updateHeading(ch, ctx.dt, false);
+        StandState s = mCtrl.measure(ch);
+        if (s.upright) {
+            mCtrl.pelvisHeight = lerp(0.6f, 0.0f, smoothstep(mT / 0.25f));
+            mCtrl.legStiffness = legs * 0.85f;
+            mCtrl.drive(ch, m, s, -1, 0.3f);
+            balanceArms(ch, m, mCtrl, s, 0.35f);
+        } else {
+            mArms.groundHeight = predictGround(ch, p, p.get("Ground height"));
+            mArms.drive(ctx, m, fallDirection(ch));
+        }
+    }
+
+private:
+    enum class State { Waiting, Airborne, Landed } mState = State::Waiting;
+    StandingController mCtrl;
+    CatchFallArms mArms;
+    float mT = 0;
+};
+
+class Tackle : public Behaviour {
+public:
+    void start(BehaviourContext &ctx) override { mTween.capture(ctx.ch); }
+
+    void update(BehaviourContext &ctx, Muscles &m) override
+    {
+        SimCharacter &ch = ctx.ch;
+        const ParamValues &p = ctx.p;
+        Vec3 chestTarget, hipTarget, v;
+        bool haveChest = !p.list("Upper spine target").empty() &&
+                         ctx.world.objectState(p.list("Upper spine target").back(), chestTarget, v);
+        bool haveHip = !p.list("Pelvis target").empty() &&
+                       ctx.world.objectState(p.list("Pelvis target").back(), hipTarget, v);
+        if (!haveChest && !haveHip)
+            return;
+        if (!haveChest)
+            chestTarget = hipTarget + Vec3(0, 0.35f, 0);
+        if (!haveHip)
+            hipTarget = chestTarget - Vec3(0, 0.35f, 0);
+
+        Vec3 chest = ch.pivot(Part::UpperSpine);
+        Vec3 toTarget = horizontal(chestTarget - chest);
+        float dist = toTarget.Length();
+        if (!mEngaged) {
+            float closing = ch.centreOfMassVelocity().Dot(toTarget.NormalizedOr(Vec3::sZero()));
+            if (dist > 0.85f || closing < 0.8f)
+                return;
+            mEngaged = true;
+            mT = 0;
+        }
+        mT += ctx.dt;
+        float reachDur = p.get("Reach forward duration");
+        float widenDur = p.get("Widen arms duration");
+        Vec3 dir = toTarget.NormalizedOr(ch.forward());
+        Vec3 side = Vec3::sAxisY().Cross(dir);
+        float k = muscle(p.get("Arms strength"));
+        float t = smoothstep(mT / speedToSeconds(p.get("Arms speed")));
+        for (Side s : {Side::Left, Side::Right}) {
+            Limb l = armOf(s);
+            float sign = s == Side::Left ? 1.0f : -1.0f;
+            Vec3 goal;
+            if (mT < reachDur)
+                goal = chest + dir * 0.6f;
+            else if (mT < reachDur + widenDur)
+                goal = chestTarget + side * (sign * 0.45f);
+            else // wrap round behind the target
+                goal = (s == Side::Left ? chestTarget : hipTarget) + dir * 0.22f + side * (sign * 0.05f);
+            TwoBoneResult ik = armTo(ch, s, goal, side * sign - Vec3(0, 0.5f, 0), 0.99f);
+            m.drive(l.upper, mTween.at(l.upper, ik.upperLocal, t), k);
+            m.drive(l.lower, ik.lowerLocal, k);
+        }
+        m.holdPose(mTween.start(), legsMask() | spineMask(), p.get("Leg and torso stiffness"));
+    }
+
+private:
+    bool mEngaged = false;
+    float mT = 0;
+    Tween mTween;
+};
+
+std::vector<ParamDef> balanceParams()
+{
+    return {pFloat("Centre of mass offset X", -1, 1, 0.0f, "Shifts the balance point along world X."),
+            pFloat("Centre of mass offset Z", -1, 1, 0.0f, "Shifts the balance point along world Z."),
+            pFloat("Pitch offset", -1, 1, 0.0f, "Shifts the balance point forwards or backwards."),
+            pFloat("Pelvis height", 0, 1, 1.0f, "0 balances with bent knees, 1 with straight legs."),
+            pBool("Use arms", true),
+            pFloat("Balance threshold", 0, 1, 0.15f, "Imbalance tolerated before the character starts stepping.")};
+}
+
+} // namespace
+
+void reg::balance(std::vector<BehaviourInfo> &out)
+{
+    using C = BehaviourCategory;
+    out.push_back({"Balance", C::WholeBody, true,
+                   "With feet on the ground and roughly upright, keeps balanced; steps if pushed too far.",
+                   balanceParams(), make<Balance>()});
+    auto props = balanceParams();
+    props.push_back(pObjects("Props", "Objects being carried, counted into the balance."));
+    out.push_back({"Balance With Props", C::WholeBody, true, "Balance that accounts for carried objects.", props,
+                   make<BalanceWithProps>()});
+    out.push_back({"Stagger",
+                   C::WholeBody,
+                   true,
+                   "When off balance, takes protective steps and uses the arms to stay up.",
+                   {pBool("Apply arms windmill", true), pBool("Stagger squarely", false),
+                    pBool("Predict ground height", true), pFloat("Ground height", -100, 100, 0.0f),
+                    pFloat("Ground Size", -100, 100, 0.8f), pInt("Maximum steps", 1, 20, 5),
+                    pFloat("Arms speed", 0, 1, 0.8f), pFloat("Arms strength", 0, 1, 0.6f)},
+                   make<Stagger>()});
+    out.push_back({"Jump",
+                   C::WholeBody,
+                   true,
+                   "With feet on the ground, jumps and tries to land on its feet.",
+                   {pFloat("Strength", 0, 1, 0.4f), pFloat("Jump timing", 0, 1, 0.3f)},
+                   make<Jump>()});
+    out.push_back({"Jump And Dive",
+                   C::WholeBody,
+                   true,
+                   "Moving forwards with feet on the ground, dives forwards and lands horizontally.",
+                   {pFloat("Strength", 0, 1, 0.5f), pFloat("Jump timing", 0, 1, 0.75f)},
+                   make<JumpAndDive>()});
+    out.push_back({"Land And Crouch",
+                   C::WholeBody,
+                   true,
+                   "Airborne and upright: braces for landing, crouches on impact, catches itself if it topples.",
+                   {pFloat("Legs strength", 0, 1, 0.5f), pFloat("Arms urgency", 0, 1, 0.8f),
+                    pFloat("Ground height", -100, 100, 0.0f), pFloat("Ground Size", -100, 100, 0.8f)},
+                   make<LandAndCrouch>()});
+    out.push_back({"Tackle",
+                   C::WholeBody,
+                   true,
+                   "Running into a target within arm's reach, wraps the arms round it.",
+                   {pFloat("Arms strength", 0, 1, 0.8f), pFloat("Arms speed", 0, 1, 0.5f),
+                    pFloat("Leg and torso stiffness", 0, 1, 0.5f), pBool("Predict ground height", true),
+                    pFloat("Ground height", -100, 100, 0.0f), pFloat("Ground Size", -100, 100, 0.8f),
+                    pFloat("Reach forward duration", 0, 1000, 0.05f), pFloat("Widen arms duration", 0, 1000, 0.0f),
+                    pObjects("Upper spine target"), pObjects("Pelvis target")},
+                   make<Tackle>()});
+}
+
+} // namespace rd

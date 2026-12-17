@@ -1,0 +1,524 @@
+#include "sim/Simulator.h"
+
+#include "behaviours/BehaviourLibrary.h"
+#include "character/StandardCharacter.h"
+
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyInterface.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Constraints/FixedConstraint.h>
+#include <Jolt/Physics/Constraints/PointConstraint.h>
+#include <Jolt/Physics/Constraints/SixDOFConstraint.h>
+#include <Jolt/Physics/PhysicsSystem.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+
+namespace rd {
+
+namespace {
+
+JPH::ShapeRefC propShape(const PropInstance &p)
+{
+    switch (p.shape) {
+    case ShapeType::Box:
+        return new JPH::BoxShape(p.size, std::min(0.02f, p.size.ReduceMin() * 0.5f));
+    case ShapeType::Sphere:
+        return new JPH::SphereShape(p.size.GetX());
+    case ShapeType::Capsule:
+        return new JPH::CapsuleShape(p.size.GetY(), p.size.GetX());
+    }
+    return nullptr;
+}
+
+PartMask maskFromTargets(const EventDef &e)
+{
+    PartMask m = 0;
+    for (const ObjectRef &r : e.targets) {
+        if (r.kind != ObjectRef::Kind::Character || r.index != e.character)
+            continue;
+        if (r.part < 0)
+            return kAllParts;
+        m |= 1u << r.part;
+    }
+    return m ? m : kAllParts;
+}
+
+void forEachDescendant(const CharacterDef &def, Part root, const std::function<void(Part)> &fn)
+{
+    for (int i = 0; i < kNumParts; ++i) {
+        int p = def.parts[i].parent;
+        while (p >= 0) {
+            if (p == idx(root)) {
+                fn(Part(i));
+                break;
+            }
+            p = def.parts[p].parent;
+        }
+    }
+}
+
+} // namespace
+
+Simulator::Simulator() = default;
+Simulator::~Simulator()
+{
+    mRunning.clear();
+    mChars.clear();
+}
+
+void Simulator::reset(const Scene &scene)
+{
+    mRunning.clear();
+    mChars.clear();
+    mProps.clear();
+    mWorld.reset();
+    mFrames.clear();
+    mFrame = 0;
+    mGrab = Grab{};
+    mScene = scene;
+
+    mWorld = std::make_unique<PhysicsWorld>();
+    mWorld->setGravity(scene.settings.gravity);
+    mWorld->setSolverIterations(scene.settings.solverIterations, 6);
+    if (scene.settings.groundPlane)
+        mWorld->addGroundPlane(0.0f, scene.settings.groundMaterial);
+
+    for (size_t i = 0; i < scene.characters.size(); ++i) {
+        const CharacterInstance &c = scene.characters[i];
+        auto ch = std::make_unique<SimCharacter>(*mWorld, standardCharacter(), uint16_t(i + 1), scene.initialPose(int(i)),
+                                                 c.material);
+        if (c.velocity.LengthSq() > 0)
+            ch->setPose(scene.initialPose(int(i)), c.velocity);
+        mChars.push_back(std::move(ch));
+    }
+    mModes.assign(mChars.size(), SimMode::Full);
+
+    JPH::BodyInterface &bi = mWorld->bodies();
+    for (size_t i = 0; i < scene.props.size(); ++i) {
+        const PropInstance &p = scene.props[i];
+        BodyTag tag;
+        tag.part = uint8_t(i);
+        tag.material = p.material;
+        JPH::BodyCreationSettings s(propShape(p), JPH::RVec3(p.position), p.rotation,
+                                    p.dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
+                                    p.dynamic ? 1 : 0);
+        s.mUserData = tag.pack();
+        if (p.dynamic) {
+            s.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+            s.mMassPropertiesOverride.mMass = std::max(p.mass, 0.01f);
+            s.mLinearVelocity = p.velocity;
+            s.mMotionQuality = JPH::EMotionQuality::LinearCast;
+            s.mAllowSleeping = false;
+        }
+        mProps.push_back(bi.CreateAndAddBody(s, JPH::EActivation::Activate));
+    }
+
+    mWorld->system().OptimizeBroadPhase();
+    mFrames.push_back(capture());
+}
+
+float Simulator::simulatedSeconds() const
+{
+    return float(mFrame) / float(mScene.settings.frameRate);
+}
+
+void Simulator::stepFrame()
+{
+    auto t0 = std::chrono::steady_clock::now();
+    const int f = mFrame;
+    for (int i = 0; i < int(mScene.events.size()); ++i) {
+        const EventDef &e = mScene.events[i];
+        bool valid = e.character >= 0 && e.character < int(mChars.size());
+        bool active = valid && e.activeAt(f);
+        bool running = mRunning.count(i) > 0;
+        if (active && !running)
+            startEvent(i);
+        else if (!active && running)
+            stopEvent(i);
+    }
+
+    const int substeps = std::max(1, mScene.settings.simulationRate / mScene.settings.frameRate);
+    const float dt = 1.0f / float(mScene.settings.frameRate * substeps);
+    std::vector<DebugShape> debug;
+    for (int s = 0; s < substeps; ++s) {
+        for (const EventDef &e : mScene.events)
+            if (e.kind == EventKind::Force && e.enabled && e.start == f)
+                applyForceEvent(e, s, substeps);
+        debug.clear();
+        driveCharacters(dt, float(s) * dt, debug);
+        applyGrab(dt);
+        mWorld->step(dt);
+    }
+    ++mFrame;
+    FrameState fs = capture();
+    fs.debug = std::move(debug);
+    mFrames.push_back(std::move(fs));
+    mLastStepMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+void Simulator::driveCharacters(float dt, float frameTime, std::vector<DebugShape> &debug)
+{
+    const float fps = float(mScene.settings.frameRate);
+    static const Pose relaxed = relaxedStandingPose();
+
+    std::vector<int> order;
+    for (auto &[i, run] : mRunning)
+        order.push_back(i);
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+        const EventDef &ea = mScene.events[a], &eb = mScene.events[b];
+        return ea.track != eb.track ? ea.track < eb.track : ea.start < eb.start;
+    });
+
+    for (size_t c = 0; c < mChars.size(); ++c) {
+        SimCharacter &ch = *mChars[c];
+        bool full = mModes[c] == SimMode::Full;
+        if (full) {
+            ch.resetDrives();
+            float tone = mScene.characters[c].muscleTone;
+            for (int i = 1; i < kNumParts; ++i) {
+                JointDrive &d = ch.drives()[i];
+                d.target = relaxed.local[i];
+                d.stiffness = tone;
+            }
+        }
+        for (int i : order) {
+            const EventDef &e = mScene.events[i];
+            if (e.character != int(c))
+                continue;
+            Running &run = mRunning[i];
+            float t = float(mFrame - e.start) / fps + frameTime;
+            if (e.kind == EventKind::Behaviour && run.behaviour) {
+                PartMask mask = maskFromTargets(e);
+                BehaviourContext ctx{ch, *this, e.params, mask, int(c), dt, t, float(e.end - e.start) / fps, &debug};
+                Muscles m(ch, mask);
+                if (!run.started) {
+                    run.behaviour->start(ctx);
+                    run.started = true;
+                }
+                if (full || findBehaviour(e.behaviour)->category == BehaviourCategory::PhysicalEffect)
+                    run.behaviour->update(ctx, m);
+            } else if (e.kind == EventKind::ActivePose && full) {
+                const Pose &pose = e.pose ? *e.pose : run.capturedPose;
+                float strength = e.params.get("Strength", 1.0f);
+                float blend = e.params.get("Blend period");
+                float ramp = blend > 0 ? clamp01(t / blend) : 1.0f;
+                float k = (1.0f - std::exp(-strength / 8.0f)) * 1.4f * ramp;
+                Muscles m(ch, maskFromTargets(e));
+                m.drivePose(pose, kAllParts, k);
+            }
+        }
+        if (full)
+            ch.applyDrives(mScene.settings.strengthScale);
+    }
+}
+
+void Simulator::startEvent(int index)
+{
+    const EventDef &e = mScene.events[index];
+    Running run;
+    SimCharacter &ch = *mChars[e.character];
+    switch (e.kind) {
+    case EventKind::Behaviour:
+        if (const BehaviourInfo *info = findBehaviour(e.behaviour))
+            run.behaviour = info->create();
+        break;
+    case EventKind::ActivePose:
+        run.capturedPose = ch.currentPose();
+        break;
+    case EventKind::Constraint: {
+        JPH::PhysicsSystem &sys = mWorld->system();
+        std::vector<JPH::BodyID> bodies;
+        for (const ObjectRef &r : e.targets)
+            for (JPH::BodyID id : objectBodies(r))
+                bodies.push_back(id);
+        if (bodies.empty())
+            break;
+        int type = e.params.integer("Type");
+        JPH::BodyLockInterfaceNoLock const &locks = sys.GetBodyLockInterfaceNoLock();
+        auto link = [&](JPH::BodyID a, JPH::BodyID b) {
+            JPH::Body *ba = locks.TryGetBody(a);
+            JPH::Body *bb = b.IsInvalid() ? &JPH::Body::sFixedToWorld : locks.TryGetBody(b);
+            if (!ba || !bb || ba == bb)
+                return;
+            JPH::Ref<JPH::Constraint> c;
+            if (type == 1) {
+                JPH::PointConstraintSettings s;
+                s.mPoint1 = s.mPoint2 = ba->GetCenterOfMassPosition();
+                c = s.Create(*ba, *bb);
+            } else if (type == 2) {
+                JPH::SixDOFConstraintSettings s;
+                s.mPosition1 = s.mPosition2 = ba->GetCenterOfMassPosition();
+                s.MakeFixedAxis(JPH::SixDOFConstraintSettings::RotationX);
+                s.MakeFixedAxis(JPH::SixDOFConstraintSettings::RotationY);
+                s.MakeFixedAxis(JPH::SixDOFConstraintSettings::RotationZ);
+                c = s.Create(*ba, *bb);
+            } else {
+                JPH::FixedConstraintSettings s;
+                s.mAutoDetectPoint = true;
+                c = s.Create(*ba, *bb);
+            }
+            sys.AddConstraint(c);
+            run.constraints.push_back(c);
+        };
+        if (type == 3) { // lock with parent: the last object leads the rest
+            for (size_t i = 0; i + 1 < bodies.size(); ++i)
+                link(bodies[i], bodies.back());
+        } else if (type == 4) { // join bodies
+            for (size_t i = 1; i < bodies.size(); ++i)
+                link(bodies[i], bodies[0]);
+        } else {
+            for (JPH::BodyID id : bodies)
+                link(id, JPH::BodyID());
+        }
+        break;
+    }
+    case EventKind::Sever:
+        applySever(e);
+        break;
+    case EventKind::Simulation:
+        applySimMode(e.character, SimMode(e.params.integer("Simulation mode")));
+        break;
+    default:
+        break;
+    }
+    mRunning[index] = std::move(run);
+}
+
+void Simulator::stopEvent(int index)
+{
+    auto it = mRunning.find(index);
+    if (it == mRunning.end())
+        return;
+    const EventDef &e = mScene.events[index];
+    if (it->second.behaviour && e.character < int(mChars.size())) {
+        BehaviourContext ctx{*mChars[e.character], *this, e.params, kAllParts, e.character};
+        it->second.behaviour->stop(ctx);
+    }
+    for (auto &c : it->second.constraints)
+        mWorld->system().RemoveConstraint(c);
+    mRunning.erase(it);
+}
+
+void Simulator::applyForceEvent(const EventDef &e, int substep, int substeps)
+{
+    float strength = e.params.get("Strength", 12.0f);
+    float elev = e.params.get("Elevation", 90.0f) * kDeg;
+    float rot = e.params.get("Rotation", -90.0f) * kDeg;
+    float accel = e.params.get("Relative acceleration", 0.2f);
+    Vec3 dir(std::sin(elev) * std::cos(rot), std::cos(elev), std::sin(elev) * std::sin(rot));
+
+    // Spread the impulse over the frame; positive relative acceleration ramps it up,
+    // negative front-loads it.
+    float total = 0, mine = 0;
+    for (int i = 0; i < substeps; ++i) {
+        float w = std::pow(float(i + 1) / float(substeps), accel * 3.0f);
+        total += w;
+        if (i == substep)
+            mine = w;
+    }
+    float share = mine / total;
+    const float impulsePerUnit = 9.0f; // N s per strength unit
+    std::vector<JPH::BodyID> bodies;
+    for (const ObjectRef &r : e.targets)
+        for (JPH::BodyID id : objectBodies(r))
+            bodies.push_back(id);
+    if (bodies.empty())
+        return;
+    JPH::BodyInterface &bi = mWorld->system().GetBodyInterfaceNoLock();
+    Vec3 j = dir * (strength * impulsePerUnit * share / float(bodies.size()));
+    for (JPH::BodyID id : bodies)
+        bi.AddImpulse(id, j);
+}
+
+void Simulator::applySever(const EventDef &e)
+{
+    int type = e.params.integer("Type");
+    for (const ObjectRef &r : e.targets) {
+        if (r.kind != ObjectRef::Kind::Character || r.index < 0 || r.index >= int(mChars.size()) || r.part <= 0)
+            continue;
+        SimCharacter &ch = *mChars[r.index];
+        Part p = Part(r.part);
+        auto children = [&](auto fn) { forEachDescendant(ch.def(), p, fn); };
+        switch (type) {
+        case 0:
+            ch.sever(p, true);
+            break;
+        case 1:
+            ch.sever(p, false);
+            break;
+        case 2:
+            ch.sever(p, true);
+            children([&](Part c) { ch.setPassive(c, true); });
+            break;
+        case 3:
+            ch.setStiffnessEnabled(p, false);
+            break;
+        case 4:
+            ch.setStiffnessEnabled(p, true);
+            break;
+        case 5:
+            ch.setStiffnessEnabled(p, false);
+            children([&](Part c) { ch.setStiffnessEnabled(c, false); });
+            break;
+        case 6:
+            ch.setStiffnessEnabled(p, true);
+            children([&](Part c) { ch.setStiffnessEnabled(c, true); });
+            break;
+        }
+    }
+}
+
+void Simulator::applySimMode(int character, SimMode mode)
+{
+    if (mModes[character] == mode)
+        return;
+    bool wasFull = mModes[character] == SimMode::Full;
+    mModes[character] = mode;
+    if (wasFull != (mode == SimMode::Full))
+        mChars[character]->setKinematic(mode != SimMode::Full);
+}
+
+void Simulator::applyGrab(float dt)
+{
+    if (!mGrab.active)
+        return;
+    std::vector<JPH::BodyID> bodies = objectBodies(mGrab.object);
+    if (bodies.empty())
+        return;
+    JPH::BodyID id = bodies.front();
+    JPH::BodyInterface &bi = mWorld->system().GetBodyInterfaceNoLock();
+    if (bi.GetMotionType(id) != JPH::EMotionType::Dynamic)
+        return;
+    JPH::RVec3 pos;
+    Quat rot;
+    bi.GetPositionAndRotation(id, pos, rot);
+    Vec3 point = Vec3(pos) + rot * mGrab.localPoint;
+    Vec3 vel = bi.GetPointVelocity(id, JPH::RVec3(point));
+    float mass = mGrab.object.kind == ObjectRef::Kind::Character ? 45.0f : objectMass(mGrab.object);
+    float w = 9.0f * mGrab.strength;
+    Vec3 f = ((mGrab.target - point) * (w * w) - vel * (2.0f * w)) * mass;
+    float maxF = 4000.0f * mGrab.strength;
+    if (f.Length() > maxF)
+        f = f.Normalized() * maxF;
+    bi.AddForce(id, f, JPH::RVec3(point));
+    (void)dt;
+}
+
+bool Simulator::pick(Vec3 origin, Vec3 dir, ObjectRef &out, Vec3 &hitPoint, Vec3 &localPoint) const
+{
+    if (!mWorld)
+        return false;
+    JPH::RRayCast ray{JPH::RVec3(origin), dir * 200.0f};
+    JPH::RayCastResult hit;
+    if (!mWorld->system().GetNarrowPhaseQuery().CastRay(ray, hit))
+        return false;
+    JPH::BodyInterface &bi = mWorld->system().GetBodyInterfaceNoLock();
+    BodyTag tag = BodyTag::unpack(bi.GetUserData(hit.mBodyID));
+    if (tag.owner > 0) {
+        out = ObjectRef{ObjectRef::Kind::Character, int(tag.owner) - 1, int(tag.part)};
+    } else {
+        auto it = std::find(mProps.begin(), mProps.end(), hit.mBodyID);
+        if (it == mProps.end())
+            return false;
+        out = ObjectRef{ObjectRef::Kind::Prop, int(it - mProps.begin()), -1};
+    }
+    hitPoint = Vec3(ray.GetPointOnRay(hit.mFraction));
+    JPH::RVec3 pos;
+    Quat rot;
+    bi.GetPositionAndRotation(hit.mBodyID, pos, rot);
+    localPoint = rot.Conjugated() * (hitPoint - Vec3(pos));
+    return true;
+}
+
+void Simulator::poke(const ObjectRef &r, Vec3 impulse, Vec3 at)
+{
+    std::vector<JPH::BodyID> bodies = objectBodies(r);
+    if (!bodies.empty())
+        mWorld->system().GetBodyInterface().AddImpulse(bodies.front(), impulse, JPH::RVec3(at));
+}
+
+SimCharacter *Simulator::character(int index)
+{
+    return index >= 0 && index < int(mChars.size()) ? mChars[index].get() : nullptr;
+}
+
+bool Simulator::objectState(const ObjectRef &ref, Vec3 &pos, Vec3 &vel) const
+{
+    if (ref.kind == ObjectRef::Kind::Character) {
+        if (ref.index < 0 || ref.index >= int(mChars.size()))
+            return false;
+        const SimCharacter &ch = *mChars[ref.index];
+        if (ref.part < 0) {
+            pos = ch.centreOfMass();
+            vel = ch.centreOfMassVelocity();
+        } else {
+            pos = ch.centreOfMass(Part(ref.part));
+            vel = ch.velocity(Part(ref.part));
+        }
+        return true;
+    }
+    if (ref.index < 0 || ref.index >= int(mProps.size()))
+        return false;
+    JPH::BodyInterface &bi = mWorld->system().GetBodyInterfaceNoLock();
+    pos = Vec3(bi.GetCenterOfMassPosition(mProps[ref.index]));
+    vel = bi.GetLinearVelocity(mProps[ref.index]);
+    return true;
+}
+
+float Simulator::objectMass(const ObjectRef &ref) const
+{
+    if (ref.kind == ObjectRef::Kind::Character) {
+        if (ref.index < 0 || ref.index >= int(mChars.size()))
+            return 0;
+        return ref.part < 0 ? mChars[ref.index]->totalMass() : mChars[ref.index]->mass(Part(ref.part));
+    }
+    if (ref.index < 0 || ref.index >= int(mScene.props.size()) || !mScene.props[ref.index].dynamic)
+        return 0;
+    return mScene.props[ref.index].mass;
+}
+
+std::vector<JPH::BodyID> Simulator::objectBodies(const ObjectRef &ref) const
+{
+    std::vector<JPH::BodyID> out;
+    if (ref.kind == ObjectRef::Kind::Character) {
+        if (ref.index < 0 || ref.index >= int(mChars.size()))
+            return out;
+        if (ref.part >= 0) {
+            out.push_back(mChars[ref.index]->body(Part(ref.part)));
+        } else {
+            for (int i = 0; i < kNumParts; ++i)
+                out.push_back(mChars[ref.index]->body(Part(i)));
+        }
+    } else if (ref.index >= 0 && ref.index < int(mProps.size())) {
+        out.push_back(mProps[ref.index]);
+    }
+    return out;
+}
+
+FrameState Simulator::capture() const
+{
+    FrameState fs;
+    for (const auto &ch : mChars) {
+        WorldPose w = ch->worldPose();
+        std::array<BodyXform, kNumParts> parts;
+        for (int i = 0; i < kNumParts; ++i)
+            parts[i] = {w.pos[i], w.rot[i]};
+        fs.characters.push_back(parts);
+    }
+    JPH::BodyInterface &bi = mWorld->system().GetBodyInterfaceNoLock();
+    for (JPH::BodyID id : mProps) {
+        JPH::RVec3 pos;
+        Quat rot;
+        bi.GetPositionAndRotation(id, pos, rot);
+        fs.props.push_back({Vec3(pos), rot});
+    }
+    return fs;
+}
+
+} // namespace rd

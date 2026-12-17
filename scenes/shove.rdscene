@@ -1,0 +1,165 @@
+{
+  "characters": [
+    {
+      "colour": "#ff8fb4d8",
+      "material": "Skin",
+      "muscleTone": 0.07999999821186066,
+      "name": "Character",
+      "pose": {
+        "LeftFootMass": [
+          -0.014999437145888805,
+          -0.0,
+          -0.0,
+          0.9998875260353088
+        ],
+        "LeftForearmMass": [
+          -0.1246747300028801,
+          0.0,
+          0.0,
+          0.9921976923942566
+        ],
+        "LeftLowerLegMass": [
+          0.03998933359980583,
+          0.0,
+          0.0,
+          0.9992001056671143
+        ],
+        "LeftUpperArmMass": [
+          -0.024997396394610405,
+          -0.0,
+          -0.0,
+          0.9996874928474426
+        ],
+        "LeftUpperLegMass": [
+          -0.024997396394610405,
+          -0.0,
+          -0.0,
+          0.9996874928474426
+        ],
+        "RightFootMass": [
+          -0.014999437145888805,
+          -0.0,
+          -0.0,
+          0.9998875260353088
+        ],
+        "RightForearmMass": [
+          -0.1246747300028801,
+          0.0,
+          0.0,
+          0.9921976923942566
+        ],
+        "RightLowerLegMass": [
+          0.03998933359980583,
+          0.0,
+          0.0,
+          0.9992001056671143
+        ],
+        "RightUpperArmMass": [
+          -0.024997396394610405,
+          -0.0,
+          -0.0,
+          0.9996874928474426
+        ],
+        "RightUpperLegMass": [
+          -0.024997396394610405,
+          -0.0,
+          -0.0,
+          0.9996874928474426
+        ]
+      },
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "yaw": 0.0
+    }
+  ],
+  "events": [
+    {
+      "behaviour": "Balance",
+      "character": 0,
+      "enabled": true,
+      "end": 479,
+      "kind": "Behaviour",
+      "name": "Balance",
+      "objects": {},
+      "params": {
+        "Balance threshold": 0.15000000596046448,
+        "Centre of mass offset X": 0.0,
+        "Centre of mass offset Z": 0.0,
+        "Pelvis height": 1.0,
+        "Pitch offset": 0.0,
+        "Use arms": 1.0
+      },
+      "start": 0,
+      "targets": [],
+      "track": 1
+    },
+    {
+      "behaviour": "Catch Fall",
+      "character": 0,
+      "enabled": true,
+      "end": 479,
+      "kind": "Behaviour",
+      "name": "Catch Fall",
+      "objects": {},
+      "params": {
+        "Arms apart": 0.5,
+        "Arms speed": 0.699999988079071,
+        "Arms strength": 0.699999988079071,
+        "Ground Size": 0.800000011920929,
+        "Ground height": 0.0,
+        "Predict ground height": 1.0
+      },
+      "start": 0,
+      "targets": [],
+      "track": 0
+    },
+    {
+      "character": 0,
+      "enabled": true,
+      "end": 90,
+      "kind": "Force",
+      "name": "Force",
+      "objects": {},
+      "params": {
+        "Elevation": 90.0,
+        "Relative acceleration": 0.20000000298023224,
+        "Rotation": 90.0,
+        "Strength": 14.0
+      },
+      "start": 90,
+      "targets": [
+        {
+          "character": 0,
+          "part": "UpperSpineMass"
+        }
+      ],
+      "track": 0
+    }
+  ],
+  "format": "redorphin-scene",
+  "frames": 480,
+  "notes": "",
+  "props": [],
+  "settings": {
+    "frameRate": 60,
+    "gravity": [
+      0.0,
+      -9.8100004196167,
+      0.0
+    ],
+    "groundMaterial": "Default",
+    "groundPlane": true,
+    "simulationRate": 120,
+    "solverIterations": 24,
+    "strengthScale": 1.0
+  },
+  "version": 1
+}
