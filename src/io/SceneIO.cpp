@@ -281,10 +281,12 @@ Scene fromJson(const json &j)
         e.track = ej.value("track", 0);
         e.end = ej.value("end", e.end);
         e.targets = refs(ej.value("targets", json::array()));
-        for (const auto &[k, v] : ej.value("params", json::object()).items())
+        const json params = ej.value("params", json::object());
+        for (const auto &[k, v] : params.items())
             if (v.is_number())
                 e.params.numbers[k] = v.get<float>();
-        for (const auto &[k, v] : ej.value("objects", json::object()).items())
+        const json objects = ej.value("objects", json::object());
+        for (const auto &[k, v] : objects.items())
             e.params.objects[k] = refs(v);
         if (ej.contains("pose"))
             e.pose = pose(ej["pose"]);
