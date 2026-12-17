@@ -25,7 +25,7 @@ struct CharacterInstance {
     Material material = Material::Skin;
     float muscleTone = 0.08f;      // resting stiffness when no behaviour drives a joint
     uint32_t colour = 0xffe6e6e6;
-    uint32_t trimColour = 0xffe0a47e; // joint caps, hands and torso pads
+    uint32_t trimColour = 0xffe0a47e; // collision capsules and hands
 };
 
 struct PropInstance {

@@ -78,7 +78,11 @@ if(REDORPHIN_BUILD_APP)
     FetchContent_Declare(stb
         GIT_REPOSITORY https://github.com/nothings/stb.git
         GIT_TAG 21866938dc8288aec83f31bb02e655a0d3847cd7)
-    FetchContent_MakeAvailable(glfw imgui stb)
+    FetchContent_Declare(cgltf
+        GIT_REPOSITORY https://github.com/jkuhlmann/cgltf.git
+        GIT_TAG v1.15
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(glfw imgui stb cgltf)
 
     add_library(imgui STATIC
         ${imgui_SOURCE_DIR}/imgui.cpp
@@ -108,8 +112,11 @@ if(REDORPHIN_BUILD_APP)
         src/app/panels/Outliner.cpp
         src/app/panels/Library.cpp
     )
-    target_include_directories(redorphin PRIVATE src/app ${stb_SOURCE_DIR})
-    target_compile_definitions(redorphin PRIVATE GLFW_INCLUDE_NONE)
+    target_include_directories(redorphin PRIVATE src/app ${stb_SOURCE_DIR} ${cgltf_SOURCE_DIR})
+    target_compile_definitions(redorphin PRIVATE GLFW_INCLUDE_NONE
+                                                 REDORPHIN_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
+    add_custom_command(TARGET redorphin POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/assets $<TARGET_FILE_DIR:redorphin>/assets)
     if(NOT WIN32)
         set_target_properties(redorphin PROPERTIES WIN32_EXECUTABLE OFF)
     endif()

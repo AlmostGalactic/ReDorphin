@@ -5,6 +5,12 @@
 #include "io/BvhExport.h"
 #include "render/GL.h"
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
 #include <GLFW/glfw3.h>
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
@@ -45,6 +51,33 @@ void loadFonts(float scale)
     ImFontConfig cfg;
     cfg.SizePixels = 13.0f * scale;
     io.Fonts->AddFontDefault(&cfg);
+}
+
+fs::path executableDir()
+{
+    std::error_code ec;
+#ifdef _WIN32
+    wchar_t path[1024];
+    DWORD length = GetModuleFileNameW(nullptr, path, DWORD(std::size(path)));
+    if (length > 0 && length < std::size(path))
+        return fs::path(path).parent_path();
+#else
+    fs::path self = fs::read_symlink("/proc/self/exe", ec);
+    if (!ec)
+        return self.parent_path();
+#endif
+    return fs::current_path(ec);
+}
+
+// The build copies assets next to the executable; running from elsewhere falls back to the
+// source checkout.
+fs::path assetPath(const char *relative)
+{
+    std::error_code ec;
+    fs::path beside = executableDir() / "assets" / relative;
+    if (fs::exists(beside, ec))
+        return beside;
+    return fs::path(REDORPHIN_ASSET_DIR) / relative;
 }
 
 } // namespace
@@ -109,7 +142,10 @@ bool App::init()
         std::fprintf(stderr, "Renderer: %s\n", error.c_str());
         return false;
     }
-    mSceneDraw.init();
+    if (!mSceneDraw.init(assetPath("characters/mannequin.gltf").string(), error)) {
+        std::fprintf(stderr, "Character model: %s\n", error.c_str());
+        mEditor.status = "Character model not found; showing collision shapes";
+    }
     mViewport.camera.yaw = mOptions.cameraYaw;
     mViewport.camera.pitch = mOptions.cameraPitch;
     mViewport.camera.distance = mOptions.cameraDistance;

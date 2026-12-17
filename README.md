@@ -26,7 +26,7 @@ side. Progress is measured with the `redorphin-cli scenario` command described b
 ## Building
 
 Needs CMake 3.24+, a C++20 compiler and OpenGL 3.3. Dependencies (Jolt Physics, GLFW, Dear
-ImGui, nlohmann/json, stb) are downloaded by CMake.
+ImGui, nlohmann/json, stb, cgltf) are downloaded by CMake.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -77,3 +77,7 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+The character model is "Prototyping Mannequin" by
+[burning_barb](https://burning-barb.itch.io/mannequin), released under CC0. See
+[assets/characters/CREDITS.md](assets/characters/CREDITS.md).

@@ -32,15 +32,10 @@ void push(RenderList &out, const Mesh &mesh, const Mat44 &model, Vec4 colour)
 
 } // namespace
 
-void SceneDraw::init()
+bool SceneDraw::init(const std::string &mannequinPath, std::string &error)
 {
     const CharacterDef &def = standardCharacter();
-    MannequinMeshes mannequin = mannequinMeshes(def);
-    for (int i = 0; i < kNumParts; ++i) {
-        mBody[i].upload(mannequin.body[i]);
-        if (!mannequin.trim[i].indices.empty())
-            mTrim[i].upload(mannequin.trim[i]);
-    }
+    std::array<MeshData, kNumParts> collision;
     for (int i = 0; i < kNumParts; ++i) {
         for (const ShapeDef &s : def.parts[i].shapes) {
             MeshData d;
@@ -55,9 +50,22 @@ void SceneDraw::init()
                 d = boxMesh(s.a, s.halfExtent);
                 break;
             }
+            collision[i].append(d);
             mCollision[i].emplace_back(d);
         }
     }
+
+    MannequinMeshes mannequin;
+    bool loaded = loadMannequin(def, mannequinPath, mannequin, error);
+    if (!loaded)
+        mannequin.body = collision;
+    for (int i = 0; i < kNumParts; ++i) {
+        if (!mannequin.body[i].indices.empty())
+            mBody[i].upload(mannequin.body[i]);
+        if (!mannequin.trim[i].indices.empty())
+            mTrim[i].upload(mannequin.trim[i]);
+    }
+    return loaded;
 }
 
 const Mesh &SceneDraw::propMesh(const PropInstance &p)
@@ -111,7 +119,8 @@ void SceneDraw::addFrame(RenderList &out, const Scene &scene, const FrameState &
                 for (const Mesh &m : mCollision[p])
                     push(out, m, model, shade(base));
             } else {
-                push(out, mBody[p], model, shade(base));
+                if (mBody[p].valid())
+                    push(out, mBody[p], model, shade(base));
                 if (mTrim[p].valid())
                     push(out, mTrim[p], model, shade(trimBase));
             }

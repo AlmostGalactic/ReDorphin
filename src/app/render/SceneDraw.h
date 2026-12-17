@@ -5,6 +5,7 @@
 
 #include <map>
 #include <memory>
+#include <string>
 
 namespace rd {
 
@@ -17,11 +18,13 @@ struct SceneDrawOptions {
     float ghostAlpha = 0.0f; // > 0 draws the frame as a translucent ghost instead
 };
 
-// Turns frame buffer states into draw items. Owns the meshes for the character's collision
-// volumes and for props.
+// Turns frame buffer states into draw items. Owns the meshes for the character's body,
+// collision volumes and props.
 class SceneDraw {
 public:
-    void init();
+    // Without the mannequin model the character is drawn with its collision shapes; the return
+    // value and `error` say whether that happened.
+    bool init(const std::string &mannequinPath, std::string &error);
     void addFrame(RenderList &out, const Scene &scene, const FrameState &frame, const SceneDrawOptions &opt);
     void addForceMarkers(RenderList &out, const Scene &scene, const FrameState &frame, int frameIndex);
 

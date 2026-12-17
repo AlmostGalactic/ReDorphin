@@ -4,17 +4,20 @@
 #include "render/Meshes.h"
 
 #include <array>
+#include <string>
 
 namespace rd {
 
-// Smooth display body for the standard character, one mesh per mass object, in each body's
-// local space. `trim` holds the joint caps, hands and torso pads drawn in the second colour; it
-// is empty for parts without any. Purely visual: collision uses the character definition.
+// Display meshes for the standard character, one per mass object in that body's local space.
+// `body` is drawn in the character colour and `trim` (the model's joint pieces) in the trim
+// colour. Purely visual: collision uses the shapes in the character definition.
 struct MannequinMeshes {
     std::array<MeshData, kNumParts> body;
     std::array<MeshData, kNumParts> trim;
 };
 
-MannequinMeshes mannequinMeshes(const CharacterDef &def);
+// Loads the segmented mannequin model (assets/characters/mannequin.gltf) and places each of its
+// pieces on the body it belongs to, posed and proportioned to match `def`.
+bool loadMannequin(const CharacterDef &def, const std::string &path, MannequinMeshes &out, std::string &error);
 
 } // namespace rd
