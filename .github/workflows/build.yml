@@ -19,7 +19,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
-            libgl-dev libwayland-dev libxkbcommon-dev wayland-protocols gdb
+            libgl-dev libwayland-dev libxkbcommon-dev wayland-protocols
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
@@ -31,7 +31,7 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
-            run="gdb -q -batch -return-child-result -ex run -ex bt --args build/redorphin-cli"
+            run=build/redorphin-cli
           else
             run=build/RelWithDebInfo/redorphin-cli.exe
           fi
