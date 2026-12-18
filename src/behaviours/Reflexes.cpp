@@ -57,7 +57,8 @@ void Reflexes::reset(uint32_t seed)
         mIdle[i].seed(r.next());
     mTime = 0;
     mHistory.clear();
-    mThreat = mImpact = mUnsupported = mEngagement = 0;
+    mThreat = mImpact = mUnsupported = mEngagement = mStartle = mHabituation = 0;
+    mHaveLast = false;
     mHandLoad[0] = mHandLoad[1] = 0;
     mHaveImpact = false;
     mTimeToImpact = 1e9f;
@@ -209,6 +210,10 @@ void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, bool en
     float raw = awake ? 1.0f - (1.0f - mImpact) * (1.0f - spin) * (1.0f - rush) : 0.0f;
     mThreat = approach(mThreat, raw, 0.05f, 0.6f, dt);
     mUnsupported = approach(mUnsupported, awake ? 1.0f - s.support : 0.0f, 0.08f, 0.2f, dt);
+    // A jolt sets off a flinch that peaks fast and dies away; each one leaves the next weaker.
+    float jolt = awake ? std::min(1.0f, surprise(s, dt) * (1.0f - 0.7f * mHabituation) * startleGain * 1.6f) : 0.0f;
+    mStartle = std::max(jolt, approach(mStartle, 0.0f, 0.45f, 0.45f, dt));
+    mHabituation = approach(mHabituation, std::min(1.0f, mStartle * 2.0f), 0.2f, 4.0f, dt);
     for (Side side : {Side::Left, Side::Right}) {
         Limb l = armOf(side);
         bool loaded = ch.contact(l.end).touchingEnvironment || ch.contact(l.lower).touchingEnvironment;
@@ -225,6 +230,7 @@ void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, bool en
     driveTrunkAndLegs(ch, tone);
     driveArms(ch, tone);
     driveHead(ch, s, tone);
+    driveStartle(ch, tone);
 
     // Left to itself, with no behaviour running, the character is close to a limp ragdoll.
     mEngagement = approach(mEngagement, engaged ? 1.0f : 0.0f, 0.15f, 0.4f, dt);
@@ -236,6 +242,56 @@ void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, bool en
             d.stiffness = lerp(tone, d.stiffness, effect);
             d.damping = lerp(1.0f, d.damping, effect);
         }
+}
+
+float Reflexes::surprise(const Sensed &s, float dt)
+{
+    if (!mHaveLast) {
+        mLastVel = s.comVel;
+        mLastSpin = s.trunkSpin;
+        mHaveLast = true;
+    }
+    // Shoves and sudden spins; the steady pull of falling is no surprise, only losing the ground.
+    Vec3 accel = horizontal(s.comVel - mLastVel) / dt;
+    float spinAccel = (s.trunkSpin - mLastSpin).Length() / dt;
+    mLastVel = s.comVel;
+    mLastSpin = s.trunkSpin;
+    return std::max(smoothstep((accel.Length() - 3.0f) / 6.0f), smoothstep((spinAccel - 15.0f) / 40.0f));
+}
+
+void Reflexes::driveStartle(SimCharacter &ch, float tone)
+{
+    if (mStartle < 0.01f)
+        return;
+    float s = mStartle;
+    // Arms up and in with the elbows bent, the lead arm further; head ducked, trunk and knees
+    // giving a little; everything tensed.
+    for (Side side : {Side::Left, Side::Right}) {
+        Limb l = armOf(side);
+        bool left = side == Side::Left;
+        float share = int(side) == mLeadArm ? 1.0f : 0.75f;
+        Quat shoulder = Quat::sRotation(Vec3::sAxisZ(), 0.45f * share) * Quat::sRotation(Vec3::sAxisX(), -0.5f * share);
+        if (!left)
+            shoulder = mirrorQuat(shoulder);
+        float w = std::min(1.0f, 1.5f * s) * share;
+        JointDrive &u = ch.drives()[idx(l.upper)];
+        JointDrive &f = ch.drives()[idx(l.lower)];
+        set(ch, l.upper, slerp(u.target, shoulder, w), std::max(u.stiffness, tone + 1.2f * w), u.damping);
+        set(ch, l.lower, slerp(f.target, Quat::sRotation(-Vec3::sAxisX(), 1.2f), w), std::max(f.stiffness, tone + 1.0f * w),
+            f.damping);
+    }
+    for (Part p : {Part::Neck, Part::Head}) {
+        JointDrive &d = ch.drives()[idx(p)];
+        set(ch, p, Quat::sRotation(Vec3::sAxisX(), 0.25f * s) * d.target, d.stiffness + 0.4f * s, d.damping);
+    }
+    for (Part p : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine}) {
+        JointDrive &d = ch.drives()[idx(p)];
+        set(ch, p, Quat::sRotation(Vec3::sAxisX(), 0.08f * s) * d.target, d.stiffness + 0.4f * s, d.damping);
+    }
+    for (Side side : {Side::Left, Side::Right}) {
+        JointDrive &d = ch.drives()[idx(legOf(side).lower)];
+        d.stiffness += 0.3f * s;
+    }
 }
 
 void Reflexes::driveHead(SimCharacter &ch, const Sensed &s, float tone)

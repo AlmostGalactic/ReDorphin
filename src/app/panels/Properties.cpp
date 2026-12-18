@@ -282,6 +282,9 @@ void characterProperties(Editor &ed, int index)
     ImGui::SliderFloat("Muscle damping", &c.muscleDamping, 0.0f, 1.0f, "%.2f");
     track(ed);
     help("How quickly limbs settle. Low lets them swing past and back; high stops them dead.");
+    ImGui::SliderFloat("Startle", &c.startle, 0.0f, 1.0f, "%.2f");
+    track(ed);
+    help("How hard a sudden jolt makes the character flinch. It fades when jolted again and again.");
     materialCombo(ed, "Material", c.material);
     ImGui::SeparatorText("Starting pose");
     if (ImGui::Button("Capture at playhead")) {

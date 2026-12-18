@@ -183,6 +183,7 @@ json toJson(const Scene &s)
                          {"material", materialName(c.material)},
                          {"muscleTone", c.muscleTone},
                          {"muscleDamping", c.muscleDamping},
+                         {"startle", c.startle},
                          {"colour", hex(c.colour)},
                          {"trimColour", hex(c.trimColour)}});
     }
@@ -257,6 +258,7 @@ Scene fromJson(const json &j)
         c.material = material(cj.value("material", json()), Material::Skin);
         c.muscleTone = cj.value("muscleTone", c.muscleTone);
         c.muscleDamping = cj.value("muscleDamping", c.muscleDamping);
+        c.startle = cj.value("startle", c.startle);
         c.colour = unhex(cj.value("colour", json()), c.colour);
         c.trimColour = unhex(cj.value("trimColour", json()), c.trimColour);
         s.characters.push_back(c);

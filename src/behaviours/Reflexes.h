@@ -36,6 +36,9 @@ public:
     Vec3 impactNormal() const { return mImpactNormal; }
     float timeToImpact() const { return mTimeToImpact; }
     int leadArm() const { return mLeadArm; } // the arm that goes out first, 0 = left
+    // The flinch at a sudden jolt, 0..1. Behaviours holding the arms give them over to it.
+    float startle() const { return mStartle; }
+    float startleGain = 0.5f;
 
     // The small restless movement of someone standing at ease, for a behaviour holding the body
     // up to carry out: the body sways, the weight settles on one leg and then the other, and the
@@ -68,6 +71,8 @@ private:
     void driveHead(SimCharacter &ch, const Sensed &s, float tone);
     void driveArms(SimCharacter &ch, float tone);
     void driveTrunkAndLegs(SimCharacter &ch, float tone);
+    void driveStartle(SimCharacter &ch, float tone);
+    float surprise(const Sensed &s, float dt);
 
     float mTime = 0;
     std::deque<Sensed> mHistory;
@@ -78,6 +83,11 @@ private:
     float mImpact = 0;
     float mUnsupported = 0;
     float mEngagement = 0;
+    float mStartle = 0;
+    float mHabituation = 0;
+    Vec3 mLastVel = Vec3::sZero();
+    Vec3 mLastSpin = Vec3::sZero();
+    bool mHaveLast = false;
     float mHandLoad[2] = {0, 0};
     bool mHaveImpact = false;
     Vec3 mImpactPoint = Vec3::sZero();

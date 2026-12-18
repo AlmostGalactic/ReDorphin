@@ -119,6 +119,7 @@ void Simulator::reset(const Scene &scene)
         for (char ch : scene.characters[i].name)
             seed = seed * 31u + uint8_t(ch);
         mReflexes[i].reset(seed);
+        mReflexes[i].startleGain = scene.characters[i].startle;
     }
 
     JPH::BodyInterface &bi = mWorld->bodies();

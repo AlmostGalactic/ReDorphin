@@ -415,8 +415,11 @@ public:
     {
         std::array<JointDrive, kNumParts> below = ctx.ch.drives();
         control(ctx, m, threshold, arms);
-        if (ctx.reflexes)
+        if (ctx.reflexes) {
             m.blendOver(below, kAllParts, 1.0f - smoothstep((ctx.reflexes->impact() - 0.3f) / 0.4f));
+            // A flinch takes the arms for a moment before balancing has them back.
+            m.blendOver(below, armsMask(), 1.0f - smoothstep(ctx.reflexes->startle() / 0.3f));
+        }
     }
 
 private:
