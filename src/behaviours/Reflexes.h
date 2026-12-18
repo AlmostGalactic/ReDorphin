@@ -22,7 +22,9 @@ struct ReflexGoals {
 class Reflexes {
 public:
     void reset(uint32_t seed);
-    void update(SimCharacter &ch, PhysicsWorld &world, float tone, float dt);
+    // `engaged` is whether any behaviour is running on the character; without one the reflexes
+    // mostly stand down.
+    void update(SimCharacter &ch, PhysicsWorld &world, float tone, bool engaged, float dt);
     // Several behaviours may ask at once; the most insistent request wins.
     void ask(const ReflexGoals &g);
 
@@ -64,6 +66,7 @@ private:
     float mThreat = 0;
     float mImpact = 0;
     float mUnsupported = 0;
+    float mEngagement = 0;
     float mHandLoad[2] = {0, 0};
     bool mHaveImpact = false;
     Vec3 mImpactPoint = Vec3::sZero();

@@ -15,6 +15,8 @@ constexpr Part kSensed[3] = {Part::Head, Part::UpperSpine, Part::Pelvis};
 constexpr float kImpactWeight[3] = {1.0f, 1.0f, 0.7f};
 // A conscious body is never quite as limp as its resting tone, and tenses hard when threatened.
 constexpr float kAlert = 0.1f;
+// How much of the reflexes remains when no behaviour is running.
+constexpr float kPassive = 0.15f;
 
 float approach(float current, float target, float riseTime, float fallTime, float dt)
 {
@@ -52,7 +54,7 @@ void Reflexes::reset(uint32_t seed)
         mNoise[i].seed(r.next());
     mTime = 0;
     mHistory.clear();
-    mThreat = mImpact = mUnsupported = 0;
+    mThreat = mImpact = mUnsupported = mEngagement = 0;
     mHandLoad[0] = mHandLoad[1] = 0;
     mHaveImpact = false;
     mTimeToImpact = 1e9f;
@@ -171,7 +173,7 @@ float Reflexes::predictImpact(const SimCharacter &ch, PhysicsWorld &world, const
     return best;
 }
 
-void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, float dt)
+void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, bool engaged, float dt)
 {
     mTime += dt;
     mActive = mGoals;
@@ -207,6 +209,17 @@ void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, float d
     driveTrunkAndLegs(ch, tone);
     driveArms(ch, tone);
     driveHead(ch, s, tone);
+
+    // Left to itself, with no behaviour running, the character is close to a limp ragdoll.
+    mEngagement = approach(mEngagement, engaged ? 1.0f : 0.0f, 0.15f, 0.4f, dt);
+    float effect = lerp(kPassive, 1.0f, mEngagement);
+    if (effect < 1.0f)
+        for (int i = 1; i < kNumParts; ++i) {
+            JointDrive &d = ch.drives()[i];
+            d.target = slerp(relaxed.local[i], d.target, effect);
+            d.stiffness = lerp(tone, d.stiffness, effect);
+            d.damping = lerp(1.0f, d.damping, effect);
+        }
 }
 
 void Reflexes::driveHead(SimCharacter &ch, const Sensed &s, float tone)

@@ -212,7 +212,10 @@ void Simulator::driveCharacters(float dt, float frameTime, std::vector<DebugShap
         bool full = mModes[c] == SimMode::Full;
         if (full) {
             ch.resetDrives();
-            mReflexes[c].update(ch, *mWorld, mScene.characters[c].muscleTone, dt);
+            bool engaged = false;
+            for (int i : order)
+                engaged |= mScene.events[i].character == int(c) && writesMuscles(mScene.events[i]);
+            mReflexes[c].update(ch, *mWorld, mScene.characters[c].muscleTone, engaged, dt);
         }
         for (int i : order) {
             const EventDef &e = mScene.events[i];
