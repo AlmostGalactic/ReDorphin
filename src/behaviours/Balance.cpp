@@ -69,6 +69,14 @@ StandState StandingController::measure(const SimCharacter &ch) const
     s.target = horizontal(s.support) + comOffset * 0.15f + fwd * (pitchOffset * 0.15f);
     s.error = s.capture - s.target;
     s.imbalance = s.error.Length();
+
+    Vec3 a = horizontal(soles[0]), b = horizontal(soles[1]);
+    if (s.feetDown[0] != s.feetDown[1])
+        a = b = s.feetDown[0] ? a : b;
+    Vec3 ab = b - a;
+    float t = ab.LengthSq() > 1e-6f ? clamp01((s.capture - a).Dot(ab) / ab.LengthSq()) : 0.0f;
+    s.outside = (s.capture - (a + ab * t)).Length();
+
     float pelvisAbove = ch.pivot(Part::Pelvis).GetY() - s.ground;
     s.upright = trunkTilt(ch) < 0.75f && pelvisAbove > 0.55f;
     return s;
@@ -229,7 +237,8 @@ public:
             return;
         ++steps;
         StandState after = ctrl.measure(ch);
-        if (after.imbalance < threshold * 0.7f && horizontal(after.comVel).Length() < 0.5f) {
+        // Caught once the capture point is back between the feet, even in a staggered stance.
+        if (after.outside < 0.08f && horizontal(after.comVel).Length() < 1.0f) {
             done = true;
             return;
         }
@@ -343,7 +352,7 @@ public:
                 mState = State::Failed;
                 return;
             }
-            if (threshold < 0.999f && s.imbalance > threshold) {
+            if (threshold < 0.999f && s.outside > threshold) {
                 mStepper.threshold = threshold;
                 mStepper.begin(ch, mCtrl, s);
                 mState = State::Stepping;

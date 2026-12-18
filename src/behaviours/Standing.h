@@ -14,6 +14,7 @@ struct StandState {
     Vec3 target = Vec3::sZero();   // where the controller wants the capture point
     Vec3 error = Vec3::sZero();    // capture - target, horizontal
     float imbalance = 0.0f;        // |error| in metres
+    float outside = 0.0f;          // how far the capture point lies beyond the feet, in metres
     float ground = 0.0f;
 
     bool anyFootDown() const { return feetDown[0] || feetDown[1]; }
