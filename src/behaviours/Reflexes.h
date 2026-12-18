@@ -21,6 +21,8 @@ struct ReflexGoals {
     // A leg wanted for something other than standing, 0 = left, 1 = right: the weight goes onto
     // the other one.
     int freeLeg = -1;
+    // How hard the character tries to get itself up off the ground, 0..1.
+    float recover = 0.0f;
 };
 
 // The always-on layer under every behaviour. It senses the body with a short neural delay and
@@ -84,6 +86,8 @@ private:
     void driveArms(SimCharacter &ch, float tone);
     void driveTrunkAndLegs(SimCharacter &ch, float tone);
     void driveStartle(SimCharacter &ch, float tone);
+    void relax(SimCharacter &ch, const Sensed &s, float tone, float dt);
+    void driveRecovery(SimCharacter &ch, const Sensed &s, float dt);
     float surprise(const Sensed &s, float dt);
 
     float mTime = 0;
@@ -102,6 +106,18 @@ private:
     Vec3 mLastSpin = Vec3::sZero();
     bool mHaveLast = false;
     float mHandLoad[2] = {0, 0};
+    float mRest = 0;
+    float mDown = 0;
+    float mDownFor = 0;
+    float mRouse = 0;
+    int mRollSide = -1;
+    float mHeave = 0;
+    float mStuck = 0;
+    // Per joint, from the body: where its passive tissue comes to rest, and how stiff a spring
+    // just holds up what hangs from it.
+    const CharacterDef *mBodyOf = nullptr;
+    Quat mEquilibrium[kNumParts];
+    float mHold[kNumParts] = {};
     bool mHaveImpact = false;
     Vec3 mImpactPoint = Vec3::sZero();
     Vec3 mImpactNormal = Vec3::sAxisY();
@@ -117,6 +133,8 @@ private:
     SmoothNoise mNoise[4];
     SmoothNoise mIdle[5];
     float mBreathPeriod = 4.0f;
+    float mDaze = 1.0f;
+    SmoothNoise mEffort;
 };
 
 } // namespace rd
