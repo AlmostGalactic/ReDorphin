@@ -75,7 +75,10 @@ StandState StandingController::measure(const SimCharacter &ch) const
     s.capture = horizontal(s.com + s.comVel / omega);
 
     Vec3 fwd = heading * Vec3::sAxisZ();
-    s.target = horizontal(s.support) + comOffset * 0.15f + fwd * (pitchOffset * 0.15f);
+    Vec3 left = heading * Vec3::sAxisX();
+    s.target = horizontal(s.support) + comOffset * 0.15f + fwd * (pitchOffset * 0.15f) + horizontal(sway);
+    if (s.bothFeetDown())
+        s.target += left * (0.045f * weight);
     s.error = s.capture - s.target;
     s.imbalance = s.error.Length();
 
@@ -94,7 +97,9 @@ StandState StandingController::measure(const SimCharacter &ch) const
 void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s, int stanceOnly, float lean)
 {
     const CharacterDef &def = ch.def();
-    Quat rp = (heading * Quat::sRotation(Vec3::sAxisX(), lean)).Normalized();
+    // The pelvis drops on the side of the leg not carrying the weight.
+    float roll = stanceOnly < 0 ? 0.1f * weight : 0.0f;
+    Quat rp = (heading * Quat::sRotation(Vec3::sAxisZ(), roll) * Quat::sRotation(Vec3::sAxisX(), lean)).Normalized();
     // On one leg, solve against a pelvis between where it is and where it should be. Solving
     // against the ideal pelvis alone swings the planted leg by the whole trunk error and kicks
     // the foot off the ground instead of righting the trunk.
@@ -159,10 +164,13 @@ void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s
         // a lean that never comes back.
         m.drive(l.end, limitDorsiflex(localFor(shank, foot), maxDorsiflex), legStiffness * (stanceOnly < 0 ? 1.7f : 0.9f));
     }
-    for (Part p : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
-        m.drive(p, Quat::sIdentity(), trunkStiffness);
-    m.drive(Part::Neck, Quat::sIdentity(), trunkStiffness * 0.6f);
-    m.drive(Part::Head, Quat::sIdentity(), trunkStiffness * 0.5f);
+    // The shoulders tilt back against the pelvis; the chest opens on the in-breath. The head is
+    // left to the reflexes, which keep it level and looking about.
+    const float inhale[3] = {0.0f, -0.012f, -0.025f};
+    const Part spine[3] = {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine};
+    for (int i = 0; i < 3; ++i)
+        m.drive(spine[i], Quat::sRotation(Vec3::sAxisZ(), -0.45f * roll) * Quat::sRotation(Vec3::sAxisX(), inhale[i] * breath),
+                trunkStiffness);
 }
 
 namespace {
@@ -397,12 +405,27 @@ public:
 private:
     void control(BehaviourContext &ctx, Muscles &m, float threshold, bool arms)
     {
-        if (mFailed) {
-            giveWay(ctx, m);
-            return;
-        }
         SimCharacter &ch = ctx.ch;
+        if (mFailed) {
+            // Back on its feet and steady, say after something else landed a jump, it takes the
+            // body up again.
+            StandState s = ctrl.measure(ch);
+            bool steady = s.upright && s.anyFootDown() && horizontal(s.comVel).Length() < 0.6f;
+            mSteady = steady ? mSteady + ctx.dt : 0.0f;
+            if (mSteady < 0.15f) {
+                giveWay(ctx, m);
+                return;
+            }
+            mFailed = false;
+            mAirborne = 0.0f;
+            mSinceStep = 0.0f;
+        }
         ctrl.updateHeading(ch, ctx.dt, mStepping && stepper.squarely);
+        float settled = mStepping ? 0.0f : smoothstep((mSinceStep - 0.5f) / 2.0f);
+        Reflexes::Idle idle = ctx.reflexes ? ctx.reflexes->idle() : Reflexes::Idle{};
+        ctrl.sway = idle.sway * settled;
+        ctrl.weight = idle.weight * settled;
+        ctrl.breath = idle.breath;
         StandState s = ctrl.measure(ch);
         grace = std::max(0.0f, grace - ctx.dt);
         // A moment with both feet off the ground, a hop or a scuffed step, is not a fall.
@@ -455,6 +478,7 @@ private:
     bool mFailed = false;
     float mSinceStep = 10.0f;
     float mAirborne = 0.0f;
+    float mSteady = 0.0f;
 };
 
 class Balance : public Behaviour {
@@ -643,11 +667,14 @@ public:
             break;
         }
         case Phase::Land: {
-            StandingController &c = mLanding.ctrl;
-            c.pelvisHeight = lerp(0.3f, 1.0f, smoothstep((mT - 0.1f) / 0.6f));
-            c.pitchOffset = 0.0f;
-            c.legStiffness = 0.85f;
-            mLanding.update(ctx, m, 0.15f, true);
+            // Soaks up the landing and lets go; staying up afterwards is Balance's job.
+            std::array<JointDrive, kNumParts> below = ch.drives();
+            mLanding.pelvisHeight = lerp(0.3f, 1.0f, smoothstep((mT - 0.1f) / 0.6f));
+            mLanding.updateHeading(ch, ctx.dt, true);
+            StandState s = mLanding.measure(ch);
+            if (s.anyFootDown())
+                mLanding.drive(ch, m, s);
+            m.blendOver(below, kAllParts, 1.0f - smoothstep((mT - 0.25f) / 0.4f));
             break;
         }
         }
@@ -661,12 +688,13 @@ private:
         mPhase = p;
         mT = 0;
         if (p == Phase::Land) {
-            mLanding.ctrl = mCtrl;
-            mLanding.grace = 0.5f;
-            mLanding.ctrl.maxDorsiflex = 0.55f;
-            mLanding.ctrl.legDamping = 1.0f;
-            mLanding.ctrl.riseSpeed = 100.0f;
-            mLanding.ctrl.reachLimit = false;
+            mLanding = mCtrl;
+            mLanding.pitchOffset = 0.0f;
+            mLanding.legStiffness = 0.85f;
+            mLanding.maxDorsiflex = 0.55f;
+            mLanding.legDamping = 1.0f;
+            mLanding.riseSpeed = 100.0f;
+            mLanding.reachLimit = false;
         }
     }
 
@@ -757,7 +785,7 @@ private:
     float mKneeAt = -1.0f;
     float mGround = 0.0f;
     StandingController mCtrl;
-    Balancer mLanding;
+    StandingController mLanding;
 };
 
 class JumpAndDive : public Jump {

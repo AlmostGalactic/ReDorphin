@@ -36,6 +36,16 @@ public:
     Vec3 impactNormal() const { return mImpactNormal; }
     float timeToImpact() const { return mTimeToImpact; }
 
+    // The small restless movement of someone standing at ease, for a behaviour holding the body
+    // up to carry out: the body sways, the weight settles on one leg and then the other, and the
+    // chest rises and falls. Fades out under threat.
+    struct Idle {
+        Vec3 sway = Vec3::sZero(); // horizontal, metres
+        float weight = 0.0f;       // -1 = on the right leg, 1 = on the left
+        float breath = 0.0f;       // -1 = breathed out, 1 = breathed in
+    };
+    Idle idle() const;
+
 private:
     struct Sensed {
         float time = 0;
@@ -81,6 +91,8 @@ private:
     float mArmLag = 0.1f;
     int mLeadArm = 0;
     SmoothNoise mNoise[4];
+    SmoothNoise mIdle[5];
+    float mBreathPeriod = 4.0f;
 };
 
 } // namespace rd

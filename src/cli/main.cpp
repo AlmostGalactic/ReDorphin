@@ -180,7 +180,8 @@ std::map<std::string, std::function<Scene()>> scenarios()
     };
     m["jump"] = [] {
         Scene s = base(300);
-        s.events.push_back(behaviour("Jump", 30, 299));
+        s.events.push_back(behaviour("Balance", 0, 299, 0));
+        s.events.push_back(behaviour("Jump", 30, 299, 1));
         return s;
     };
     m["fallback-twist"] = [] {

@@ -82,6 +82,19 @@
   ],
   "events": [
     {
+      "behaviour": "Balance",
+      "character": 0,
+      "enabled": true,
+      "end": 299,
+      "kind": "Behaviour",
+      "name": "Balance",
+      "objects": {},
+      "params": {},
+      "start": 0,
+      "targets": [],
+      "track": 0
+    },
+    {
       "behaviour": "Jump",
       "character": 0,
       "enabled": true,
@@ -95,7 +108,7 @@
       },
       "start": 30,
       "targets": [],
-      "track": 0
+      "track": 1
     }
   ],
   "format": "redorphin-scene",

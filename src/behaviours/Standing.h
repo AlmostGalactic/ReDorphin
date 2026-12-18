@@ -40,6 +40,11 @@ public:
     float legDamping = 2.5f;
     float riseSpeed = 0.35f;
     bool reachLimit = true;
+    // Standing at ease: a sway added to where the balance is held, the weight on one leg with the
+    // pelvis dropping on the other side, and breathing in the chest. See Reflexes::Idle.
+    Vec3 sway = Vec3::sZero();
+    float weight = 0.0f;
+    float breath = 0.0f;
 
     StandState measure(const SimCharacter &ch) const;
 

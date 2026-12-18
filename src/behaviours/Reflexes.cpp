@@ -50,8 +50,11 @@ void Reflexes::reset(uint32_t seed)
     mSpread = 0.12f + 0.12f * r.uniform();
     mArmLag = 0.05f + 0.15f * r.uniform();
     mLeadArm = r.uniform() < 0.5f ? 0 : 1;
+    mBreathPeriod = 3.4f + 1.4f * r.uniform();
     for (int i = 0; i < 4; ++i)
         mNoise[i].seed(r.next());
+    for (int i = 0; i < 5; ++i)
+        mIdle[i].seed(r.next());
     mTime = 0;
     mHistory.clear();
     mThreat = mImpact = mUnsupported = mEngagement = 0;
@@ -59,6 +62,17 @@ void Reflexes::reset(uint32_t seed)
     mHaveImpact = false;
     mTimeToImpact = 1e9f;
     mGoals = mActive = ReflexGoals{};
+}
+
+Reflexes::Idle Reflexes::idle() const
+{
+    Idle i;
+    float calm = 1.0f - smoothstep(mThreat / 0.3f);
+    i.sway = Vec3(mIdle[0].sample(mTime * 0.4f), 0, mIdle[1].sample(mTime * 0.33f)) * (0.012f * calm);
+    // Settles on one leg for a while rather than drifting evenly between them.
+    i.weight = std::clamp(mIdle[2].sample(mTime * 0.09f) * 2.5f, -1.0f, 1.0f) * calm;
+    i.breath = std::sin(2.0f * kPi * mTime / mBreathPeriod);
+    return i;
 }
 
 void Reflexes::ask(const ReflexGoals &g)
@@ -237,13 +251,17 @@ void Reflexes::driveHead(SimCharacter &ch, const Sensed &s, float tone)
         float w = clamp01((speed - 0.3f) / 1.5f) * clamp01(m.Dot(chestFwd) + 0.3f);
         gaze = (gaze * (1.0f - w) + m * w).NormalizedOr(chestFwd);
     }
-    float pitch = 0;
+    // At ease the eyes wander.
+    float calm = 1.0f - smoothstep(mThreat / 0.3f);
+    float wander = mIdle[3].sample(mTime * 0.25f) * 0.7f * calm;
+    gaze = Quat::sRotation(Vec3::sAxisY(), wander) * gaze;
+    float pitch = (mIdle[4].sample(mTime * 0.2f) * 0.1f - 0.05f) * calm;
     if (mHaveImpact && mImpact > 0.01f) {
         Vec3 toImpact = mImpactPoint - ch.centreOfMass(Part::Head);
         Vec3 flat = horizontal(toImpact);
         float w = mImpact * 0.7f * clamp01(flat.NormalizedOr(chestFwd).Dot(chestFwd) + 0.2f);
         gaze = (gaze * (1.0f - w) + flat.NormalizedOr(gaze) * w).NormalizedOr(chestFwd);
-        pitch = w * std::atan2(toImpact.GetY(), std::max(flat.Length(), 0.05f));
+        pitch += w * std::atan2(toImpact.GetY(), std::max(flat.Length(), 0.05f));
     }
     pitch = std::clamp(pitch, -0.6f, 0.3f);
     Vec3 forward = gaze * std::cos(pitch) + Vec3::sAxisY() * std::sin(pitch);
