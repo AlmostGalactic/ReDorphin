@@ -34,6 +34,8 @@ Vec3 ankleAboveSole(const CharacterDef &def)
 
 void StandingController::updateHeading(const SimCharacter &ch, float dt, bool locked)
 {
+    mDt = dt;
+    ++mFrame;
     Quat now = ch.heading();
     if (!headingSet) {
         heading = now;
@@ -118,6 +120,28 @@ void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s
     float height = ankles + legLength(def) * lerp(0.80f, 0.985f, pelvisHeight) + hipToPelvis;
     Vec3 desired(pelvisNow.GetX() + shift.GetX(), height, pelvisNow.GetZ() + shift.GetZ());
 
+    // No higher than the feet can be reached from. A foot out of reach has its leg driven dead
+    // straight, and two of those throw the body into the air.
+    float reach = legLength(def);
+    for (Side side : {Side::Left, Side::Right}) {
+        if (!reachLimit || (stanceOnly >= 0 && int(side) != stanceOnly))
+            continue;
+        Vec3 hip = desired + rp * (def.part(legOf(side).upper).pivot - pelvis.pivot);
+        Vec3 ankle = ch.pivot(legOf(side).end);
+        float flat = horizontal(hip - ankle).Length();
+        float top = ankle.GetY() + std::sqrt(std::max(0.0f, reach * reach - flat * flat));
+        desired.SetY(desired.GetY() - std::max(0.0f, hip.GetY() - top));
+    }
+    // On both feet, rise from wherever the pelvis is when this takes over, at the pace of
+    // someone straightening up, rather than springing to full height.
+    if (stanceOnly < 0) {
+        if (mDrivenFrame < mFrame - 1)
+            mHeight = std::min(desired.GetY(), pelvisNow.GetY());
+        mDrivenFrame = mFrame;
+        mHeight = std::min(desired.GetY(), mHeight + riseSpeed * mDt);
+        desired.SetY(mHeight);
+    }
+
     for (Side side : {Side::Left, Side::Right}) {
         if (stanceOnly >= 0 && int(side) != stanceOnly)
             continue;
@@ -126,8 +150,10 @@ void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s
         TwoBoneResult ik = solveTwoBone(def, l, rp, hip, ch.pivot(l.end), heading * Vec3::sAxisZ(), 0.995f);
         Quat shank = rp * ik.upperLocal * ik.lowerLocal;
         Quat foot = yawOnly(ch.rotation(l.end));
-        m.drive(l.upper, ik.upperLocal, legStiffness);
-        m.drive(l.lower, ik.lowerLocal, legStiffness);
+        // Heavily damped, as real muscle loses force the faster it shortens: legs that snap
+        // straight like springs bounce the body and kick it off its feet.
+        m.drive(l.upper, ik.upperLocal, legStiffness, legDamping);
+        m.drive(l.lower, ik.lowerLocal, legStiffness, legDamping);
         // Standing on both feet the whole body pivots on the ankles; soft ankles let it sag into
         // a lean that never comes back.
         m.drive(l.end, limitDorsiflex(localFor(shank, foot), maxDorsiflex), legStiffness * (stanceOnly < 0 ? 1.7f : 0.9f));
@@ -360,8 +386,10 @@ public:
         ctrl.updateHeading(ch, ctx.dt, false);
         StandState s = ctrl.measure(ch);
         grace = std::max(0.0f, grace - ctx.dt);
+        // A moment with both feet off the ground, a hop or a scuffed step, is not a fall.
+        mAirborne = s.anyFootDown() ? 0.0f : mAirborne + ctx.dt;
         if (!mStepping) {
-            if ((!s.upright && grace <= 0.0f) || !s.anyFootDown()) {
+            if ((!s.upright && grace <= 0.0f) || mAirborne > 0.25f) {
                 mFailed = true;
                 return;
             }
@@ -398,6 +426,7 @@ private:
     bool mStepping = false;
     bool mFailed = false;
     float mSinceStep = 10.0f;
+    float mAirborne = 0.0f;
 };
 
 class Balance : public Behaviour {
@@ -608,6 +637,9 @@ private:
             mLanding.ctrl = mCtrl;
             mLanding.grace = 0.5f;
             mLanding.ctrl.maxDorsiflex = 0.55f;
+            mLanding.ctrl.legDamping = 1.0f;
+            mLanding.ctrl.riseSpeed = 100.0f;
+            mLanding.ctrl.reachLimit = false;
         }
     }
 

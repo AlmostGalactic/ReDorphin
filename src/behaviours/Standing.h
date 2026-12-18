@@ -35,6 +35,11 @@ public:
     Vec3 extraMassPos = Vec3::sZero(); // carried props, folded into the centre of mass
     float extraMass = 0.0f;
     float maxDorsiflex = 0.35f; // ankle; more only when soaking up a landing
+    // Standing back up: leg damping, how fast the pelvis may rise and whether it stays low enough
+    // for the feet to be reached. A jump landing wants springy legs that push straight back up.
+    float legDamping = 2.5f;
+    float riseSpeed = 0.35f;
+    bool reachLimit = true;
 
     StandState measure(const SimCharacter &ch) const;
 
@@ -44,6 +49,12 @@ public:
     Quat heading = Quat::sIdentity();
     bool headingSet = false;
     void updateHeading(const SimCharacter &ch, float dt, bool locked);
+
+private:
+    float mDt = 1.0f / 120.0f;
+    int mFrame = 0;
+    int mDrivenFrame = -2;
+    float mHeight = 0.0f; // the pelvis height aimed for while standing on both feet
 };
 
 } // namespace rd
