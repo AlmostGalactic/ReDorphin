@@ -558,11 +558,8 @@ private:
     // hands out.
     void giveWay(BehaviourContext &ctx, Muscles &)
     {
-        if (ctx.reflexes) {
-            ReflexGoals g{0.8f, -1.0f, -1.0f, 0.5f};
-            g.recover = 1.0f;
-            ctx.reflexes->ask(g);
-        }
+        if (ctx.reflexes)
+            ctx.reflexes->ask({0.8f, -1.0f, -1.0f, 0.5f});
     }
 
     bool mStepping = false;

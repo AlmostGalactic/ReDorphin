@@ -18,6 +18,9 @@ constexpr float kImpactWeight[3] = {1.0f, 1.0f, 0.7f};
 constexpr float kAlert = 0.1f;
 // How much of the reflexes remains when no behaviour is running.
 constexpr float kPassive = 0.15f;
+// Bracing for a hit: tensing raises stiffness a few times over resting, nowhere near the most the
+// muscles can do, so a falling body still bends where it is hit instead of going over like a plank.
+constexpr float kBrace = 0.18f;
 // Relaxed muscle and tendon resist only a fraction of the weight they carry, so a limp limb
 // gives under it; with muscle tone at its default.
 constexpr float kRestHold = 0.3f;
@@ -244,7 +247,7 @@ void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, bool en
     }
 
     static const Pose relaxed = relaxedStandingPose();
-    float braced = tone + kAlert + 0.5f * mThreat;
+    float braced = tone + kAlert + kBrace * mThreat;
     float damping = 1.0f + mThreat;
     for (int i = 1; i < kNumParts; ++i)
         set(ch, Part(i), relaxed.local[i], braced, damping);
@@ -593,7 +596,7 @@ void Reflexes::driveTrunkAndLegs(SimCharacter &ch, float tone)
 {
     static const Pose relaxed = relaxedStandingPose();
     float curl = mThreat * (0.35f + 0.65f * mUnsupported) * mCurlGain;
-    float spineK = tone + kAlert + 0.6f * mThreat;
+    float spineK = tone + kAlert + kBrace * mThreat;
     for (Part p : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
         set(ch, p, Quat::sRotation(Vec3::sAxisX(), 0.2f * curl), spineK, 1.0f + mThreat);
 
@@ -601,7 +604,7 @@ void Reflexes::driveTrunkAndLegs(SimCharacter &ch, float tone)
     // Going over with the feet still down, the knees give and the body sinks into the fall
     // rather than pivoting stiff-legged about the ankles.
     float buckle = smoothstep((mThreat - 0.3f) / 0.3f) * (1.0f - mUnsupported);
-    float legK = tone + kAlert + 0.55f * mThreat * (1.0f - 0.6f * buckle);
+    float legK = tone + kAlert + kBrace * mThreat * (1.0f - 0.6f * buckle);
     for (Side side : {Side::Left, Side::Right}) {
         Limb l = legOf(side);
         float t = std::max(tuck, buckle) *
