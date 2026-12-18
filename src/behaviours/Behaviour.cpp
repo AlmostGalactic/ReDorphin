@@ -75,6 +75,21 @@ void Muscles::holdPose(const Pose &pose, PartMask parts, float stiffness, float 
             hold(Part(i), pose.local[i], stiffness, damping);
 }
 
+void Muscles::blendOver(const std::array<JointDrive, kNumParts> &below, PartMask parts, float weight)
+{
+    if (weight >= 1.0f)
+        return;
+    for (int j = 1; j < kNumParts; ++j) {
+        if (!(mWritten & parts & (1u << j)))
+            continue;
+        JointDrive &d = mCh.drives()[j];
+        const JointDrive &b = below[j];
+        d.target = slerp(b.target, d.target, weight);
+        d.stiffness = lerp(b.stiffness, d.stiffness, weight);
+        d.damping = lerp(b.damping, d.damping, weight);
+    }
+}
+
 void Muscles::relax(Part p, float damping)
 {
     write(p, Quat::sIdentity(), 0.0f, damping, 2);

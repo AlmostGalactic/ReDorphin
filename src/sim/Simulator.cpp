@@ -244,17 +244,7 @@ void Simulator::driveCharacters(float dt, float frameTime, std::vector<DebugShap
                 float k = (1.0f - std::exp(-strength / 8.0f)) * 1.4f * ramp;
                 m.drivePose(pose, kAllParts, k);
             }
-            if (weight < 1.0f) {
-                for (int j = 1; j < kNumParts; ++j) {
-                    if (!(m.written() & (1u << j)))
-                        continue;
-                    JointDrive &d = ch.drives()[j];
-                    const JointDrive &b = below[j];
-                    d.target = slerp(b.target, d.target, weight);
-                    d.stiffness = lerp(b.stiffness, d.stiffness, weight);
-                    d.damping = lerp(b.damping, d.damping, weight);
-                }
-            }
+            m.blendOver(below, kAllParts, weight);
         }
         if (full)
             ch.applyDrives(mScene.settings.strengthScale);

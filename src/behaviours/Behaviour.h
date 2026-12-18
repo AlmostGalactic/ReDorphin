@@ -78,6 +78,9 @@ public:
     void relax(Part p, float damping = 1.0f);
     // Joints written so far.
     PartMask written() const { return mWritten; }
+    // Mixes what was written to `parts` back towards the drives that lay beneath; weight 1 keeps
+    // what was written.
+    void blendOver(const std::array<JointDrive, kNumParts> &below, PartMask parts, float weight);
 
 private:
     void write(Part p, Quat target, float stiffness, float damping, int level);

@@ -259,6 +259,8 @@ public:
         stance.drive(ch, m, s, int(mStance), -std::clamp(fwdError * 0.8f, -0.2f, 0.2f));
 
         if (windmill) {
+            // The windmill gives the arms over to the reflexes as a hit becomes certain.
+            std::array<JointDrive, kNumParts> below = ch.drives();
             WindmillArms arms;
             arms.velocity = 0.4f + 0.6f * armsSpeed;
             // Arms thrown out low with bent elbows, not held up in a T.
@@ -268,6 +270,8 @@ public:
             arms.elbowAmp = 0.6f;
             arms.assist = true;
             arms.drive(m, mTime, armsStrength, clamp01(mTime / 0.2f));
+            if (ctx.reflexes)
+                m.blendOver(below, armsMask(), 1.0f - smoothstep(ctx.reflexes->impact() * 2.0f));
         } else {
             balanceArms(ch, m, ctrl, s, muscle(armsStrength) * 0.6f);
         }
