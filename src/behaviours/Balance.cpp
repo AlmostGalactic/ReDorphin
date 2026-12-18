@@ -510,21 +510,23 @@ public:
         }
         case Phase::Crouch: {
             mCtrl.updateHeading(ch, ctx.dt, true);
-            float crouchTime = lerp(0.3f, 0.6f, timing);
+            // A dive takes off from a run, so it goes with the body still moving.
+            float crouchTime = mDive ? lerp(0.3f, 0.45f, timing) : lerp(0.3f, 0.6f, timing);
             float depth = smoothstep(mT / crouchTime);
             crouch(ch, m, depth);
             armsBack(m, depth);
             // Go once the weight is over the feet: pushing off with it behind them throws the
             // body backwards.
-            if (mT >= crouchTime && (mOverFeet || mT > crouchTime + 0.3f))
+            if (mT >= crouchTime && (mDive || mOverFeet || mT > crouchTime + 0.3f))
                 next(Phase::Launch);
             break;
         }
         case Phase::Launch: {
             float k = 1.0f + strength;
             // Hips first, then knees and ankles once the trunk is up: straightening everything at
-            // once pushes the feet back along the ground and sends the body over forwards.
-            if (mKneeAt < 0 && (trunkTilt(ch) < 0.3f || mT > 0.15f))
+            // once pushes the feet back along the ground and sends the body over forwards, which a
+            // dive wants.
+            if (mKneeAt < 0 && (mDive || trunkTilt(ch) < 0.3f || mT > 0.15f))
                 mKneeAt = mT;
             float kneeAt = mKneeAt < 0 ? 1e9f : mKneeAt;
             float toe = 0.6f * smoothstep((mT - kneeAt - 0.03f) / 0.1f);
@@ -538,20 +540,25 @@ public:
             for (Part sp : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
                 m.drive(sp, Quat::sRotation(Vec3::sAxisX(), lean), 1.0f);
             armsForward(m, mDive ? -2.7f : -2.2f, 0.9f);
-            if (mT > 0.3f || control::airborne(ch))
+            if (mT > 0.3f || (mT > 0.1f && control::airborne(ch)))
                 next(Phase::Flight);
             break;
         }
         case Phase::Flight: {
             if (mDive) {
-                armsForward(m, -2.8f, 0.7f);
+                // Stretched out in the air; on touching down the arch gives so the legs follow the
+                // chest down instead of carrying on over the top.
+                if (mT > 0.1f && !control::airborne(ch))
+                    mTouched = true;
+                float give = mTouched ? 0.3f : 1.0f;
+                armsForward(m, -2.2f, 0.7f * give);
                 for (Side side : {Side::Left, Side::Right}) {
                     Limb l = legOf(side);
-                    m.drive(l.upper, Quat::sRotation(Vec3::sAxisX(), 0.2f), 0.7f);
-                    m.drive(l.lower, Quat::sRotation(Vec3::sAxisX(), 0.1f), 0.6f);
+                    m.drive(l.upper, Quat::sRotation(Vec3::sAxisX(), mTouched ? 0.0f : 0.2f), 0.7f * give);
+                    m.drive(l.lower, Quat::sRotation(Vec3::sAxisX(), 0.1f), 0.6f * give);
                 }
                 for (Part sp : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
-                    m.drive(sp, Quat::sRotation(Vec3::sAxisX(), -0.1f), 0.7f);
+                    m.drive(sp, Quat::sRotation(Vec3::sAxisX(), mTouched ? 0.0f : -0.1f), 0.7f * give);
             } else {
                 legsToLanding(ch, m);
                 for (Part sp : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
@@ -666,6 +673,7 @@ private:
     }
 
     bool mDive;
+    bool mTouched = false;
     Phase mPhase = Phase::Waiting;
     float mT = 0.0f;
     bool mOverFeet = false;
