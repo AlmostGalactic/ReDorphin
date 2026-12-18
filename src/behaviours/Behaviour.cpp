@@ -42,7 +42,7 @@ void Muscles::write(Part p, Quat target, float stiffness, float damping, int lev
     if (!owns(p) || p == Part::Pelvis)
         return;
     JointDrive &d = mCh.drives()[idx(p)];
-    if (d.level >= level)
+    if (d.level > level)
         return;
     d.target = target.Normalized();
     d.stiffness = stiffness;
