@@ -276,8 +276,8 @@ private:
         float out = d.Dot(left) * side;
         if (out < 0.15f)
             d += left * ((0.15f - out) * side);
-        if (d.Length() > 0.72f)
-            d = d.Normalized() * 0.72f;
+        if (d.Length() > 0.8f)
+            d = d.Normalized() * 0.8f;
         float ground = predictGround ? st.GetY() : groundHeight;
         return Vec3(st.GetX() + d.GetX(), ground, st.GetZ() + d.GetZ());
     }
