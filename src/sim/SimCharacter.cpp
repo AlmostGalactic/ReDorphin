@@ -23,6 +23,8 @@ using Axis = JPH::SixDOFConstraintSettings::EAxis;
 constexpr float kStiffnessPerTorque = 6.0f;
 // Damping as a time constant: damping = stiffness * kDampingTime.
 constexpr float kDampingTime = 0.05f;
+// At the least, this fraction of critical damping for the load beyond the joint.
+constexpr float kDampingRatio = 0.8f;
 constexpr Axis kRotAxes[3] = {Axis::RotationX, Axis::RotationY, Axis::RotationZ};
 
 JPH::Ref<JPH::ShapeSettings> shapeSettings(const ShapeDef &s)
@@ -126,6 +128,24 @@ SimCharacter::SimCharacter(PhysicsWorld &world, const CharacterDef &def, uint16_
         world.system().AddConstraint(c);
         mJoints[i] = c;
     }
+
+    // What each joint swings: everything beyond it, about the joint. Only the arms, neck and head
+    // are damped by it; the legs and trunk carry the balance, which is tuned to their damping.
+    for (int i = 0; i < kNumParts; ++i) {
+        mDistalInertia[i] = 0.0f;
+        for (int j = 0; j < kNumParts; ++j) {
+            int k = j;
+            while (k >= 0 && k != i)
+                k = def.parts[k].parent;
+            if (k != i)
+                continue;
+            Vec3 com = Vec3(bi.GetCenterOfMassPosition(mBodies[j]));
+            float r = (com - def.parts[i].pivot).Length();
+            mDistalInertia[i] += def.parts[j].mass * (r * r + 0.01f);
+        }
+    }
+    for (Part p : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
+        mDistalInertia[idx(p)] = 0.0f;
 
     setPose(initial);
 }
@@ -265,8 +285,15 @@ void SimCharacter::applyDrives(float strengthScale)
             // the effective inertia across the joint, which the light body dominates, so an ankle
             // would be as weak as a foot is light.
             float stiffness = j.maxTorque * j.springiness * kStiffnessPerTorque * std::min(s, 1.5f);
-            float damping = stiffness * kDampingTime * std::clamp(d.damping, 0.05f, 3.0f);
-            float torque = j.maxTorque * std::min(2.0f, s * 1.25f);
+            // Muscle damps in proportion to what it moves, so a weakly held limb settles instead of
+            // ringing on its spring.
+            float dampingScale = std::clamp(d.damping, 0.05f, 3.0f);
+            float damping = dampingScale * std::max(stiffness * kDampingTime,
+                                                    2.0f * kDampingRatio * std::sqrt(stiffness * mDistalInertia[i]));
+            // Room for that damping, which a weak muscle's force limit would otherwise clip into a
+            // judder.
+            float floor = mDistalInertia[i] > 0.0f ? 0.5f : 0.0f;
+            float torque = j.maxTorque * std::min(2.0f, std::max(s * 1.25f, floor));
             for (Axis a : kRotAxes) {
                 JPH::MotorSettings &m = c->GetMotorSettings(a);
                 m.mSpringSettings.mMode = JPH::ESpringMode::StiffnessAndDamping;

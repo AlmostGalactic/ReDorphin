@@ -27,6 +27,10 @@ struct Track {
     float finalPelvis = 0;
     float finalTilt = 0;
     Vec3 finalPos = Vec3::sZero();
+    // Shake: spin of the parts beyond what a tenth of a second of smoothing keeps, rad/s RMS.
+    std::array<Vec3, kNumParts> smoothSpin{};
+    double shakeSum = 0;
+    int shakeSamples = 0;
 };
 
 float tiltOf(const std::array<BodyXform, kNumParts> &parts)
@@ -57,6 +61,13 @@ int run(const Scene &scene, bool verbose, const char *bvhPath, Track *result)
             t.finalPelvis = py;
             t.finalTilt = tilt;
             t.finalPos = parts[0].pos;
+            SimCharacter *sc = sim.character(int(c));
+            for (int i = 0; i < kNumParts; ++i) {
+                Vec3 w = sc->angularVelocity(Part(i));
+                t.smoothSpin[i] += (w - t.smoothSpin[i]) * (1.0f - std::exp(-dt / 0.1f));
+                t.shakeSum += (w - t.smoothSpin[i]).LengthSq();
+                ++t.shakeSamples;
+            }
             if (verbose && sim.frame() % (scene.settings.frameRate / 4) == 0) {
                 SimCharacter *ch = sim.character(int(c));
                 std::printf("  t=%5.2f c%zu pelvis=(%6.2f %5.2f %6.2f) tilt=%5.1f feet=%d%d hands=%d%d\n",
@@ -71,9 +82,9 @@ int run(const Scene &scene, bool verbose, const char *bvhPath, Track *result)
     for (size_t c = 0; c < tracks.size(); ++c) {
         const Track &t = tracks[c];
         std::printf("  character %zu: upright %.2fs of %.2fs, min pelvis %.2f, max tilt %.0f, final pelvis %.2f "
-                    "tilt %.0f at (%.2f, %.2f)\n",
+                    "tilt %.0f at (%.2f, %.2f), shake %.2f\n",
                     c, t.uprightSeconds, scene.frames * dt, t.minPelvis, t.maxTilt, t.finalPelvis, t.finalTilt,
-                    t.finalPos.GetX(), t.finalPos.GetZ());
+                    t.finalPos.GetX(), t.finalPos.GetZ(), std::sqrt(t.shakeSum / std::max(1, t.shakeSamples)));
     }
     std::printf("  simulated %d frames in %.0f ms (%.1fx real time)\n", scene.frames, ms,
                 scene.frames * dt * 1000.0 / ms);

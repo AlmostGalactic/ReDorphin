@@ -95,6 +95,7 @@ private:
     std::array<bool, kNumParts> mSevered{};
     std::array<bool, kNumParts> mPassive{};
     std::array<bool, kNumParts> mStiffnessEnabled;
+    std::array<float, kNumParts> mDistalInertia{};
     JPH::Ref<JPH::GroupFilterTable> mFilter;
 };
 
