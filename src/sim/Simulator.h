@@ -74,6 +74,8 @@ private:
         std::shared_ptr<const Clip> clip;
         Quat clipTurn = Quat::sIdentity();
         Vec3 clipShift = Vec3::sZero();
+        float clipFrom = 0.0f;  // seconds into the clip the event starts at
+        Pose blendFrom;         // the character's pose when the event started
         float hold = 1.0f; // how much the body is still held on the clip; gone once knocked away
         bool knocked = false;
     };

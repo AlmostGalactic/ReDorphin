@@ -80,6 +80,10 @@ const std::vector<ParamDef> &eventSchema(EventKind k)
         pFloat("Clip start", 0.0f, 600.0f, 0.0f, "Seconds into the clip to start from."),
         pFloat("Speed", 0.05f, 4.0f, 1.0f, "Playback speed."),
         pBool("Loop", false, "Start the clip again when it runs out, instead of holding the last frame."),
+        pBool("Match pose", false,
+              "Start from the frame of the clip closest to how the character is lying or standing, for "
+              "getting up after a fall. Searches from Clip start on."),
+        pFloat("Blend in", 0.0f, 2.0f, 0.25f, "Seconds to ease from the character's pose into the clip."),
         pBool("Align to character", true,
               "Play the clip from where the character stands and the way it faces. Off plays it where it was "
               "recorded."),

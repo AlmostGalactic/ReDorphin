@@ -53,6 +53,45 @@ PartMask maskFromTargets(const EventDef &e)
 constexpr float kFadeIn = 0.15f;
 constexpr float kFadeOut = 0.4f;
 
+// Which way a body faces, along the ground: the way the pelvis faces when upright, the way the
+// spine runs when lying down.
+Vec3 facing(const WorldPose &w)
+{
+    Vec3 f = horizontal(w.rot[0] * Vec3::sAxisZ()) + horizontal(w.pos[idx(Part::Neck)] - w.pos[0]) * 2.0f;
+    return f.NormalizedOr(Vec3::sAxisZ());
+}
+
+// The time of the clip's frame most like `pose`, whichever way it faces: joint angles, how the
+// pelvis is tilted and how high it is.
+float closestFrame(const Clip &clip, const Pose &pose, float from)
+{
+    const CharacterDef &def = standardCharacter();
+    WorldPose now = forwardKinematics(def, pose);
+    float low = 1e9f;
+    for (const Vec3 &p : now.pos)
+        low = std::min(low, p.GetY());
+    float best = 1e30f, bestT = from;
+    int first = std::clamp(int(from / clip.frameTime), 0, int(clip.frames.size()) - 1);
+    for (int f = first; f < int(clip.frames.size()); ++f) {
+        const Pose &c = clip.frames[f];
+        WorldPose w = forwardKinematics(def, c);
+        float cost = 0.0f;
+        for (int i = 1; i < kNumParts; ++i)
+            cost += toRotationVector(c.local[i] * pose.local[i].Conjugated()).Length() * def.parts[i].mass;
+        cost /= def.totalMass();
+        cost += 2.0f * std::acos(std::clamp((w.rot[0] * Vec3::sAxisY()).Dot(now.rot[0] * Vec3::sAxisY()), -1.0f, 1.0f));
+        float clipLow = 1e9f;
+        for (const Vec3 &p : w.pos)
+            clipLow = std::min(clipLow, p.GetY());
+        cost += 3.0f * std::fabs((w.pos[0].GetY() - clipLow) - (now.pos[0].GetY() - low));
+        if (cost < best) {
+            best = cost;
+            bestT = f * clip.frameTime;
+        }
+    }
+    return bestT;
+}
+
 bool writesMuscles(const EventDef &e)
 {
     if (e.kind == EventKind::ActivePose)
@@ -347,18 +386,26 @@ void Simulator::startEvent(int index)
         run.clip = clip(e.clip);
         if (!run.clip)
             break;
+        run.blendFrom = ch.currentPose();
+        run.clipFrom = e.params.get("Clip start");
+        if (e.params.flag("Match pose"))
+            run.clipFrom = closestFrame(*run.clip, run.blendFrom, run.clipFrom);
         if (e.params.flag("Align to character")) {
             // The clip's first frame is turned to face the way the character does and moved under
-            // it, feet on whatever it stands on.
-            WorldPose first = forwardKinematics(ch.def(), animationPose(e, run, 0.0f));
-            Vec3 theirs = first.rot[0] * Vec3::sAxisZ(), ours = ch.forward();
+            // it, its lowest joint on whatever the character's lowest joint is on.
+            WorldPose first = forwardKinematics(ch.def(), run.clip->sample(run.clipFrom, e.params.flag("Loop")));
+            WorldPose now = forwardKinematics(ch.def(), run.blendFrom);
+            Vec3 theirs = facing(first), ours = facing(now);
             float turn = std::atan2(ours.GetX(), ours.GetZ()) - std::atan2(theirs.GetX(), theirs.GetZ());
             run.clipTurn = Quat::sRotation(Vec3::sAxisY(), turn);
             Vec3 at = run.clipTurn * first.pos[0];
-            Vec3 here = ch.pivot(Part::Pelvis);
-            float ankles = std::min(ch.pivot(Part::LeftFoot).GetY(), ch.pivot(Part::RightFoot).GetY());
-            float clipAnkles = std::min(first.pos[idx(Part::LeftFoot)].GetY(), first.pos[idx(Part::RightFoot)].GetY());
-            run.clipShift = Vec3(here.GetX() - at.GetX(), ankles - clipAnkles, here.GetZ() - at.GetZ());
+            Vec3 here = now.pos[0];
+            float low = 1e9f, clipLow = 1e9f;
+            for (int i = 0; i < kNumParts; ++i) {
+                low = std::min(low, now.pos[i].GetY());
+                clipLow = std::min(clipLow, first.pos[i].GetY());
+            }
+            run.clipShift = Vec3(here.GetX() - at.GetX(), low - clipLow, here.GetZ() - at.GetZ());
         }
         if (e.params.integer("Physics") == 0)
             applySimMode(e.character, SimMode::CollisionOnly);
@@ -385,9 +432,17 @@ std::shared_ptr<const Clip> Simulator::clip(const std::string &path)
 
 Pose Simulator::animationPose(const EventDef &e, const Running &run, float t) const
 {
-    Pose p = run.clip->sample(e.params.get("Clip start") + t * e.params.get("Speed", 1.0f), e.params.flag("Loop"));
+    Pose p = run.clip->sample(run.clipFrom + t * e.params.get("Speed", 1.0f), e.params.flag("Loop"));
     p.rootPos = run.clipTurn * p.rootPos + run.clipShift;
     p.local[0] = (run.clipTurn * p.local[0]).Normalized();
+    // Eased in from wherever the character was.
+    float blend = e.params.get("Blend in");
+    if (blend > 0.0f && t < blend) {
+        float w = smoothstep(t / blend);
+        for (int i = 0; i < kNumParts; ++i)
+            p.local[i] = slerp(run.blendFrom.local[i], p.local[i], w);
+        p.rootPos = run.blendFrom.rootPos + (p.rootPos - run.blendFrom.rootPos) * w;
+    }
     return p;
 }
 
