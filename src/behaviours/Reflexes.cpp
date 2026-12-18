@@ -197,7 +197,7 @@ void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, bool en
         Limb l = armOf(side);
         bool loaded = ch.contact(l.end).touchingEnvironment || ch.contact(l.lower).touchingEnvironment;
         float &load = mHandLoad[side == Side::Left ? 0 : 1];
-        load = approach(load, loaded ? 1.0f : 0.0f, 0.03f, 0.3f, dt);
+        load = approach(load, loaded ? 1.0f : 0.0f, 0.3f, 0.3f, dt);
     }
 
     static const Pose relaxed = relaxedStandingPose();
@@ -250,6 +250,13 @@ void Reflexes::driveHead(SimCharacter &ch, const Sensed &s, float tone)
     float angle = rel.Length();
     if (angle > 1.2f)
         rel *= 1.2f / angle;
+    // Face down, there is no lifting the head to look ahead; it turns aside off the ground.
+    float prone = smoothstep((-(chest * Vec3::sAxisZ()).GetY() - 0.4f) / 0.4f);
+    if (prone > 0.0f) {
+        Quat aside = Quat::sRotation(Vec3::sAxisY(), (mLeadArm == 0 ? 1.0f : -1.0f) * 1.0f) *
+                     Quat::sRotation(Vec3::sAxisX(), -0.35f);
+        rel = toRotationVector(slerp(fromRotationVector(rel), aside, prone));
+    }
     Quat half = fromRotationVector(rel * 0.5f);
     float k = tone + kAlert + 0.12f * s.support + 0.6f * mThreat;
     set(ch, Part::Neck, half, k, 1.0f + mThreat);
@@ -281,7 +288,8 @@ void Reflexes::driveArms(SimCharacter &ch, float tone)
         float w = smoothstep(urge * gain);
         float give = 1.0f - 0.65f * mHandLoad[si];
         float k = (tone + kAlert + 0.45f * mThreat + (0.2f + 0.7f * mImpact) * w * strength) * give;
-        float damping = 1.0f + mThreat;
+        // A loaded arm yields slowly and soaks up the landing rather than springing back.
+        float damping = (1.0f + mThreat) * (1.0f + 1.5f * mHandLoad[si]);
         if (w <= 0.0f)
             continue;
 
