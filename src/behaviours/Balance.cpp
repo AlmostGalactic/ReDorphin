@@ -357,6 +357,9 @@ public:
                 mStepper.begin(ch, mCtrl, s);
                 mState = State::Stepping;
             } else {
+                mSinceStep += ctx.dt;
+                // Straighten up slowly after a stumble rather than springing back to full height.
+                mCtrl.pelvisHeight = std::min(mCtrl.pelvisHeight, lerp(0.7f, 1.0f, smoothstep(mSinceStep / 1.5f)));
                 mCtrl.drive(ch, m, s);
                 if (p.flag("Use arms"))
                     balanceArms(ch, m, mCtrl, s, 0.35f);
@@ -366,9 +369,10 @@ public:
             }
         }
         mStepper.update(ctx, m, mCtrl);
-        if (mStepper.done)
+        if (mStepper.done) {
             mState = State::Balancing;
-        else if (mStepper.failed)
+            mSinceStep = 0;
+        } else if (mStepper.failed)
             mState = State::Failed;
     }
 
@@ -390,6 +394,7 @@ private:
     }
 
     enum class State { Waiting, Balancing, Stepping, Failed } mState = State::Waiting;
+    float mSinceStep = 10.0f;
     bool mProps;
     StandingController mCtrl;
     Stepper mStepper;
