@@ -74,12 +74,15 @@ public:
     void holdPose(const Pose &pose, PartMask parts, float stiffness, float damping = 1.0f);
     // Lets the joint go limp (still subject to passive joint damping).
     void relax(Part p, float damping = 1.0f);
+    // Joints written so far.
+    PartMask written() const { return mWritten; }
 
 private:
     void write(Part p, Quat target, float stiffness, float damping, int level);
 
     SimCharacter &mCh;
     PartMask mMask;
+    PartMask mWritten = 0;
 };
 
 // Mirror image of a left-side local rotation, for the matching right-side joint.

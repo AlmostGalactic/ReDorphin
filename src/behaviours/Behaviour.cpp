@@ -48,6 +48,7 @@ void Muscles::write(Part p, Quat target, float stiffness, float damping, int lev
     d.stiffness = stiffness;
     d.damping = damping;
     d.level = level;
+    mWritten |= bit(p);
 }
 
 void Muscles::drive(Part p, Quat target, float stiffness, float damping)

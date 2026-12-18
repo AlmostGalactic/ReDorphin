@@ -65,6 +65,7 @@ private:
     struct Running {
         std::unique_ptr<Behaviour> behaviour;
         bool started = false;
+        int endedAt = -1; // frame the event ended on while its muscles fade out
         std::vector<JPH::Ref<JPH::Constraint>> constraints;
         Pose capturedPose;
     };

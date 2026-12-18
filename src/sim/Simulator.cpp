@@ -49,6 +49,20 @@ PartMask maskFromTargets(const EventDef &e)
     return m ? m : kAllParts;
 }
 
+// Seconds over which an event's muscles take over from, and hand back to, what lies beneath.
+constexpr float kFadeIn = 0.15f;
+constexpr float kFadeOut = 0.4f;
+
+bool writesMuscles(const EventDef &e)
+{
+    if (e.kind == EventKind::ActivePose)
+        return true;
+    if (e.kind != EventKind::Behaviour)
+        return false;
+    const BehaviourInfo *info = findBehaviour(e.behaviour);
+    return info && info->category != BehaviourCategory::PhysicalEffect;
+}
+
 void forEachDescendant(const CharacterDef &def, Part root, const std::function<void(Part)> &fn)
 {
     for (int i = 0; i < kNumParts; ++i) {
@@ -136,11 +150,23 @@ void Simulator::stepFrame()
         const EventDef &e = mScene.events[i];
         bool valid = e.character >= 0 && e.character < int(mChars.size());
         bool active = valid && e.activeAt(f);
-        bool running = mRunning.count(i) > 0;
-        if (active && !running)
-            startEvent(i);
-        else if (!active && running)
+        auto it = mRunning.find(i);
+        bool running = it != mRunning.end();
+        if (running && active && it->second.endedAt >= 0) {
             stopEvent(i);
+            running = false;
+        }
+        if (active && !running) {
+            startEvent(i);
+        } else if (!active && running) {
+            // Muscles let go over a moment rather than snapping to whatever is underneath.
+            Running &run = it->second;
+            bool fades = valid && writesMuscles(e) && e.enabled;
+            if (run.endedAt < 0 && fades)
+                run.endedAt = f;
+            if (!fades || float(f - run.endedAt) / float(mScene.settings.frameRate) >= kFadeOut)
+                stopEvent(i);
+        }
     }
 
     const int substeps = std::max(1, mScene.settings.simulationRate / mScene.settings.frameRate);
@@ -193,10 +219,16 @@ void Simulator::driveCharacters(float dt, float frameTime, std::vector<DebugShap
                 continue;
             Running &run = mRunning[i];
             float t = float(mFrame - e.start) / fps + frameTime;
+            // Each event's muscles come in and let go gradually over what lies beneath them; one
+            // that starts with the scene has nothing to come in over.
+            float weight = e.start <= 0 ? 1.0f : std::min(1.0f, t / kFadeIn);
+            if (run.endedAt >= 0)
+                weight *= 1.0f - clamp01((float(mFrame - run.endedAt) / fps + frameTime) / kFadeOut);
+            std::array<JointDrive, kNumParts> below = ch.drives();
+            Muscles m(ch, maskFromTargets(e));
             if (e.kind == EventKind::Behaviour && run.behaviour) {
-                PartMask mask = maskFromTargets(e);
-                BehaviourContext ctx{ch, *this, e.params, mask, int(c), dt, t, float(e.end - e.start) / fps, &debug};
-                Muscles m(ch, mask);
+                BehaviourContext ctx{ch, *this, e.params, maskFromTargets(e), int(c), dt, t,
+                                     float(e.end - e.start) / fps, &debug};
                 if (!run.started) {
                     run.behaviour->start(ctx);
                     run.started = true;
@@ -209,8 +241,18 @@ void Simulator::driveCharacters(float dt, float frameTime, std::vector<DebugShap
                 float blend = e.params.get("Blend period");
                 float ramp = blend > 0 ? clamp01(t / blend) : 1.0f;
                 float k = (1.0f - std::exp(-strength / 8.0f)) * 1.4f * ramp;
-                Muscles m(ch, maskFromTargets(e));
                 m.drivePose(pose, kAllParts, k);
+            }
+            if (weight < 1.0f) {
+                for (int j = 1; j < kNumParts; ++j) {
+                    if (!(m.written() & (1u << j)))
+                        continue;
+                    JointDrive &d = ch.drives()[j];
+                    const JointDrive &b = below[j];
+                    d.target = slerp(b.target, d.target, weight);
+                    d.stiffness = lerp(b.stiffness, d.stiffness, weight);
+                    d.damping = lerp(b.damping, d.damping, weight);
+                }
             }
         }
         if (full)
