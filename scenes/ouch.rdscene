@@ -1,0 +1,251 @@
+{
+  "characters": [
+    {
+      "colour": "#ff7fc79a",
+      "material": "Skin",
+      "muscleTone": 0.07999999821186066,
+      "name": "Character 2",
+      "pose": {
+        "LeftFootMass": [
+          -0.014999437145888805,
+          -0.0,
+          -0.0,
+          0.9998875260353088
+        ],
+        "LeftForearmMass": [
+          -0.1246747300028801,
+          0.0,
+          0.0,
+          0.9921976923942566
+        ],
+        "LeftLowerLegMass": [
+          0.03998933359980583,
+          0.0,
+          0.0,
+          0.9992001056671143
+        ],
+        "LeftUpperArmMass": [
+          -0.024997396394610405,
+          -0.0,
+          -0.0,
+          0.9996874928474426
+        ],
+        "LeftUpperLegMass": [
+          -0.024997396394610405,
+          -0.0,
+          -0.0,
+          0.9996874928474426
+        ],
+        "RightFootMass": [
+          -0.014999437145888805,
+          -0.0,
+          -0.0,
+          0.9998875260353088
+        ],
+        "RightForearmMass": [
+          -0.1246747300028801,
+          0.0,
+          0.0,
+          0.9921976923942566
+        ],
+        "RightLowerLegMass": [
+          0.03998933359980583,
+          0.0,
+          0.0,
+          0.9992001056671143
+        ],
+        "RightUpperArmMass": [
+          -0.024997396394610405,
+          -0.0,
+          -0.0,
+          0.9996874928474426
+        ],
+        "RightUpperLegMass": [
+          -0.024997396394610405,
+          -0.0,
+          -0.0,
+          0.9996874928474426
+        ]
+      },
+      "position": [
+        1.2000000476837158,
+        0.0,
+        0.0
+      ],
+      "trimColour": "#ffe0a47e",
+      "velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "yaw": 0.0
+    }
+  ],
+  "events": [
+    {
+      "behaviour": "Writhe",
+      "character": 0,
+      "enabled": true,
+      "end": 25,
+      "kind": "Behaviour",
+      "name": "Writhe",
+      "objects": {},
+      "params": {
+        "Amplitude": 0.6000000238418579,
+        "Noise level": 0.0,
+        "Open legs": 0.0,
+        "Phase offset": 0.20000000298023224,
+        "Random number seed": 2254.0,
+        "Strength": 0.6000000238418579,
+        "Velocity": -0.6000000238418579
+      },
+      "start": 1,
+      "targets": [],
+      "track": 0
+    },
+    {
+      "character": 0,
+      "enabled": true,
+      "end": 100,
+      "kind": "Force",
+      "name": "Force",
+      "objects": {},
+      "params": {
+        "Elevation": 90.0,
+        "Relative acceleration": 0.20000000298023224,
+        "Rotation": -99.19999694824219,
+        "Strength": 24.777999877929688
+      },
+      "start": 100,
+      "targets": [
+        {
+          "character": 0,
+          "part": "UpperSpineMass"
+        }
+      ],
+      "track": 1
+    },
+    {
+      "behaviour": "Stagger",
+      "character": 0,
+      "enabled": true,
+      "end": 109,
+      "kind": "Behaviour",
+      "name": "Stagger",
+      "objects": {},
+      "params": {
+        "Apply arms windmill": 1.0,
+        "Arms speed": 0.800000011920929,
+        "Arms strength": 0.6000000238418579,
+        "Ground Size": 0.800000011920929,
+        "Ground height": 0.0,
+        "Maximum steps": 5.0,
+        "Predict ground height": 1.0,
+        "Stagger squarely": 0.0
+      },
+      "start": 9,
+      "targets": [],
+      "track": 0
+    },
+    {
+      "behaviour": "Hands Covering Face",
+      "character": 0,
+      "enabled": true,
+      "end": 149,
+      "kind": "Behaviour",
+      "name": "Hands Covering Face",
+      "objects": {},
+      "params": {
+        "Leg and torso stiffness": 0.210999995470047,
+        "Noise level": 0.3319999873638153,
+        "Random number seed": 2254.0,
+        "Speed": 0.6000000238418579,
+        "Strength": 0.27300000190734863
+      },
+      "start": 97,
+      "targets": [
+        {
+          "prop": 1
+        }
+      ],
+      "track": 0
+    }
+  ],
+  "format": "redorphin-scene",
+  "frames": 300,
+  "notes": "",
+  "props": [
+    {
+      "colour": "#ff9a9a9a",
+      "dynamic": true,
+      "mass": 10.0,
+      "material": "Default",
+      "name": "Box 1",
+      "position": [
+        1.1299999952316284,
+        0.8550000190734863,
+        -1.2000000476837158
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "shape": "box",
+      "size": [
+        0.25,
+        0.8550000190734863,
+        0.25
+      ],
+      "velocity": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "colour": "#ff9a9a9a",
+      "dynamic": true,
+      "mass": 10.0,
+      "material": "Default",
+      "name": "Box 2",
+      "position": [
+        1.1299999952316284,
+        2.565000057220459,
+        -1.2000000476837158
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "shape": "box",
+      "size": [
+        0.25,
+        0.8550000190734863,
+        0.25
+      ],
+      "velocity": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "settings": {
+    "frameRate": 60,
+    "gravity": [
+      0.0,
+      -9.8100004196167,
+      0.0
+    ],
+    "groundMaterial": "Default",
+    "groundPlane": true,
+    "simulationRate": 120,
+    "solverIterations": 24,
+    "strengthScale": 1.0
+  },
+  "version": 1
+}
