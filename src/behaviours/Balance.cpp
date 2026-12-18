@@ -426,7 +426,10 @@ public:
         std::array<JointDrive, kNumParts> below = ctx.ch.drives();
         control(ctx, m, threshold, arms);
         if (ctx.reflexes) {
-            m.blendOver(below, kAllParts, 1.0f - smoothstep((ctx.reflexes->impact() - 0.3f) / 0.4f));
+            // Stepping, it keeps trying until a hit is all but certain, rather than half giving up
+            // and taking feeble steps that only need more.
+            float from = mStepping ? 0.6f : 0.3f;
+            m.blendOver(below, kAllParts, 1.0f - smoothstep((ctx.reflexes->impact() - from) / 0.3f));
             // A flinch takes the arms for a moment before balancing has them back.
             m.blendOver(below, armsMask(), 1.0f - smoothstep(ctx.reflexes->startle() / 0.3f));
         }
@@ -601,6 +604,8 @@ public:
         c.pelvisHeight = p.get("Pelvis height", 1.0f);
         c.comOffset = Vec3(p.get("Centre of mass offset X"), 0, p.get("Centre of mass offset Z"));
         c.pitchOffset = p.get("Pitch offset");
+        // Catching itself, the arms are thrown out against the tip, not wheeled round.
+        mBal.stepper.windmill = false;
         if (mProps)
             foldProps(ctx);
 
