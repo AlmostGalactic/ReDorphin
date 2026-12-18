@@ -122,7 +122,9 @@ void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s
         Quat foot = yawOnly(ch.rotation(l.end));
         m.drive(l.upper, ik.upperLocal, legStiffness);
         m.drive(l.lower, ik.lowerLocal, legStiffness);
-        m.drive(l.end, localFor(shank, foot), legStiffness * 0.9f);
+        // Standing on both feet the whole body pivots on the ankles; soft ankles let it sag into
+        // a lean that never comes back.
+        m.drive(l.end, localFor(shank, foot), legStiffness * (stanceOnly < 0 ? 1.7f : 0.9f));
     }
     for (Part p : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
         m.drive(p, Quat::sIdentity(), trunkStiffness);
