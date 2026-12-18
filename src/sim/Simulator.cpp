@@ -250,7 +250,7 @@ void Simulator::driveCharacters(float dt, float frameTime, std::vector<DebugShap
             m.blendOver(below, kAllParts, weight);
         }
         if (full)
-            ch.applyDrives(mScene.settings.strengthScale);
+            ch.applyDrives(mScene.settings.strengthScale, dt);
     }
 }
 

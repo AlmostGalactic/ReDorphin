@@ -25,6 +25,11 @@ constexpr float kStiffnessPerTorque = 6.0f;
 constexpr float kDampingTime = 0.05f;
 // At the least, this fraction of critical damping for the load beyond the joint.
 constexpr float kDampingRatio = 0.8f;
+// Muscle activation: tensing takes a few hundredths of a second, letting go a little longer, and
+// a new target is moved to over a similar time rather than jumped to.
+constexpr float kActivationTime = 0.03f;
+constexpr float kDeactivationTime = 0.06f;
+constexpr float kTargetTime = 0.04f;
 constexpr Axis kRotAxes[3] = {Axis::RotationX, Axis::RotationY, Axis::RotationZ};
 
 JPH::Ref<JPH::ShapeSettings> shapeSettings(const ShapeDef &s)
@@ -128,6 +133,10 @@ SimCharacter::SimCharacter(PhysicsWorld &world, const CharacterDef &def, uint16_
         world.system().AddConstraint(c);
         mJoints[i] = c;
     }
+
+    for (Side side : {Side::Left, Side::Right})
+        for (Part p : {legOf(side).upper, legOf(side).lower, legOf(side).end})
+            mLeg[idx(p)] = true;
 
     // What each joint swings: everything beyond it, about the joint. Only the arms, neck and head
     // are damped by it; the legs and trunk carry the balance, which is tuned to their damping.
@@ -268,8 +277,12 @@ void SimCharacter::resetDrives()
         d = JointDrive{};
 }
 
-void SimCharacter::applyDrives(float strengthScale)
+void SimCharacter::applyDrives(float strengthScale, float dt)
 {
+    if (!mAppliedSet) {
+        mApplied = mDrives;
+        mAppliedSet = true;
+    }
     for (int i = 1; i < kNumParts; ++i) {
         JPH::SixDOFConstraint *c = mJoints[i];
         if (!c || mSevered[i])
@@ -278,6 +291,15 @@ void SimCharacter::applyDrives(float strengthScale)
         JointDrive d = mDrives[i];
         if (mPassive[i] || !mStiffnessEnabled[i])
             d.stiffness = 0.0f;
+        JointDrive &a = mApplied[i];
+        float tense = d.stiffness > a.stiffness ? kActivationTime : kDeactivationTime;
+        a.stiffness += (d.stiffness - a.stiffness) * (1.0f - std::exp(-dt / tense));
+        a.damping += (d.damping - a.damping) * (1.0f - std::exp(-dt / kActivationTime));
+        // Leg targets come from balance feedback, which cannot wait.
+        a.target = mLeg[i] ? d.target : slerp(a.target, d.target, 1.0f - std::exp(-dt / kTargetTime)).Normalized();
+        d.stiffness = a.stiffness;
+        d.damping = a.damping;
+        d.target = a.target;
         // Stiffness above 1 is allowed for explosive actions such as jumps.
         float s = std::clamp(d.stiffness * strengthScale, 0.0f, 2.0f);
         if (s > 0.002f) {
