@@ -321,6 +321,60 @@ private:
     float mTime = 0.0f;
 };
 
+// Stands on both feet and steps whenever the capture point leaves them. Shared by the
+// behaviours that have to keep the character up: Balance itself, and Jump after it lands.
+class Balancer {
+public:
+    StandingController ctrl;
+
+    bool failed() const { return mFailed; }
+
+    void update(BehaviourContext &ctx, Muscles &m, float threshold, bool arms)
+    {
+        if (mFailed)
+            return;
+        SimCharacter &ch = ctx.ch;
+        ctrl.updateHeading(ch, ctx.dt, false);
+        StandState s = ctrl.measure(ch);
+        if (!mStepping) {
+            if (!s.upright || !s.anyFootDown()) {
+                mFailed = true;
+                return;
+            }
+            if (threshold < 0.999f && s.outside > threshold) {
+                mStepper.threshold = threshold;
+                mStepper.begin(ch, ctrl, s);
+                mStepping = true;
+            } else {
+                mSinceStep += ctx.dt;
+                // Straighten up slowly after a stumble rather than springing back to full height.
+                float height = ctrl.pelvisHeight;
+                ctrl.pelvisHeight = std::min(height, lerp(0.7f, 1.0f, smoothstep(mSinceStep / 1.5f)));
+                ctrl.drive(ch, m, s);
+                ctrl.pelvisHeight = height;
+                if (arms)
+                    balanceArms(ch, m, ctrl, s, 0.35f);
+                else
+                    m.drivePose(relaxedStandingPose(), armsMask(), 0.3f);
+                return;
+            }
+        }
+        mStepper.update(ctx, m, ctrl);
+        if (mStepper.done) {
+            mStepping = false;
+            mSinceStep = 0;
+        } else if (mStepper.failed) {
+            mFailed = true;
+        }
+    }
+
+private:
+    Stepper mStepper;
+    bool mStepping = false;
+    bool mFailed = false;
+    float mSinceStep = 10.0f;
+};
+
 class Balance : public Behaviour {
 public:
     explicit Balance(bool props = false) : mProps(props) {}
@@ -329,77 +383,44 @@ public:
     {
         SimCharacter &ch = ctx.ch;
         const ParamValues &p = ctx.p;
-        mCtrl.pelvisHeight = p.get("Pelvis height", 1.0f);
-        mCtrl.comOffset = Vec3(p.get("Centre of mass offset X"), 0, p.get("Centre of mass offset Z"));
-        mCtrl.pitchOffset = p.get("Pitch offset");
+        StandingController &c = mBal.ctrl;
+        c.pelvisHeight = p.get("Pelvis height", 1.0f);
+        c.comOffset = Vec3(p.get("Centre of mass offset X"), 0, p.get("Centre of mass offset Z"));
+        c.pitchOffset = p.get("Pitch offset");
         if (mProps)
             foldProps(ctx);
 
-        if (mState == State::Waiting) {
-            mCtrl.updateHeading(ch, ctx.dt, false);
-            StandState s = mCtrl.measure(ch);
+        if (!mStarted) {
+            c.updateHeading(ch, ctx.dt, false);
+            StandState s = c.measure(ch);
             if (!s.anyFootDown() || !s.upright)
                 return;
-            mState = State::Balancing;
+            mStarted = true;
         }
-        if (mState == State::Failed)
-            return;
-
-        mCtrl.updateHeading(ch, ctx.dt, false);
-        StandState s = mCtrl.measure(ch);
-        float threshold = p.get("Balance threshold", 0.15f);
-
-        if (mState == State::Balancing) {
-            if (!s.upright || !s.anyFootDown()) {
-                mState = State::Failed;
-                return;
-            }
-            if (threshold < 0.999f && s.outside > threshold) {
-                mStepper.threshold = threshold;
-                mStepper.begin(ch, mCtrl, s);
-                mState = State::Stepping;
-            } else {
-                mSinceStep += ctx.dt;
-                // Straighten up slowly after a stumble rather than springing back to full height.
-                mCtrl.pelvisHeight = std::min(mCtrl.pelvisHeight, lerp(0.7f, 1.0f, smoothstep(mSinceStep / 1.5f)));
-                mCtrl.drive(ch, m, s);
-                if (p.flag("Use arms"))
-                    balanceArms(ch, m, mCtrl, s, 0.35f);
-                else
-                    m.drivePose(relaxedStandingPose(), armsMask(), 0.3f);
-                return;
-            }
-        }
-        mStepper.update(ctx, m, mCtrl);
-        if (mStepper.done) {
-            mState = State::Balancing;
-            mSinceStep = 0;
-        } else if (mStepper.failed)
-            mState = State::Failed;
+        mBal.update(ctx, m, p.get("Balance threshold", 0.15f), p.flag("Use arms"));
     }
 
 private:
     void foldProps(BehaviourContext &ctx)
     {
-        mCtrl.extraMass = 0;
+        StandingController &c = mBal.ctrl;
+        c.extraMass = 0;
         Vec3 sum = Vec3::sZero();
         for (const ObjectRef &r : ctx.p.list("Props")) {
             Vec3 pos, vel;
             float mass = ctx.world.objectMass(r);
             if (mass > 0 && ctx.world.objectState(r, pos, vel)) {
                 sum += pos * mass;
-                mCtrl.extraMass += mass;
+                c.extraMass += mass;
             }
         }
-        if (mCtrl.extraMass > 0)
-            mCtrl.extraMassPos = sum / mCtrl.extraMass;
+        if (c.extraMass > 0)
+            c.extraMassPos = sum / c.extraMass;
     }
 
-    enum class State { Waiting, Balancing, Stepping, Failed } mState = State::Waiting;
-    float mSinceStep = 10.0f;
+    bool mStarted = false;
     bool mProps;
-    StandingController mCtrl;
-    Stepper mStepper;
+    Balancer mBal;
 };
 
 class BalanceWithProps : public Balance {
@@ -533,15 +554,11 @@ public:
             break;
         }
         case Phase::Land: {
-            mCtrl.updateHeading(ch, ctx.dt, false);
-            StandState s = mCtrl.measure(ch);
-            if (!s.upright)
-                return;
-            mCtrl.pelvisHeight = lerp(0.3f, 1.0f, smoothstep((mT - 0.1f) / 0.6f));
-            mCtrl.pitchOffset = 0.0f;
-            mCtrl.legStiffness = 0.85f;
-            mCtrl.drive(ch, m, s);
-            balanceArms(ch, m, mCtrl, s, 0.35f);
+            StandingController &c = mLanding.ctrl;
+            c.pelvisHeight = lerp(0.3f, 1.0f, smoothstep((mT - 0.1f) / 0.6f));
+            c.pitchOffset = 0.0f;
+            c.legStiffness = 0.85f;
+            mLanding.update(ctx, m, 0.15f, true);
             break;
         }
         }
@@ -554,6 +571,8 @@ private:
     {
         mPhase = p;
         mT = 0;
+        if (p == Phase::Land)
+            mLanding.ctrl = mCtrl;
     }
 
     void armsBack(Muscles &m, float t)
@@ -580,6 +599,7 @@ private:
     Phase mPhase = Phase::Waiting;
     float mT = 0.0f;
     StandingController mCtrl;
+    Balancer mLanding;
 };
 
 class JumpAndDive : public Jump {
