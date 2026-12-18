@@ -181,21 +181,107 @@ TwoBoneResult solveTwoBone(const CharacterDef &def, Limb limb, Quat parentWorld,
     beta = std::clamp(beta, lo, hi);
     Quat lowerLocal = Quat::sRotation(h, beta);
 
-    Vec3 v = u0 + lowerLocal * l0;
-    Quat align = rotationBetween(v.Normalized(), tDir);
+    // The elbow or knee can swivel about the line to the target. The pole asks for one swivel,
+    // but each swivel also turns the upper bone about its own length, and a shoulder or hip only
+    // turns so far: past it the joint would be wrenched against its limit. So the swivel is the
+    // one nearest the pole that the joint can actually take, and with no clear pole, the one
+    // nearest the middle of the joint's range.
+    Vec3 v = (u0 + lowerLocal * l0).Normalized();
+    Quat parentInv = parentWorld.Conjugated();
+    const JointDef &j = upper.joint;
+    auto excessOf = [&](Quat local) {
+        Vec3 l = limitAngles(j, local);
+        auto over = [](float x, float lo, float hi) { return x < lo ? lo - x : (x > hi ? x - hi : 0.0f); };
+        return over(l.GetX(), j.twistMin, j.twistMax) + over(l.GetY(), j.swingYMin, j.swingYMax) +
+               over(l.GetZ(), j.swingZMin, j.swingZMax);
+    };
+    struct Aim {
+        Quat local;
+        float excess;
+    };
+    auto aim = [&](Vec3 dir) {
+        Quat align = rotationBetween(v, dir);
+        Vec3 mid = align * u0;
+        Vec3 midPerp = mid - dir * mid.Dot(dir);
+        Vec3 polePerp = pole - dir * pole.Dot(dir);
+        float poleAng = 0.0f, poleWeight = 0.0f;
+        if (midPerp.LengthSq() > 1e-8f && polePerp.LengthSq() > 1e-8f) {
+            poleWeight = std::min(1.0f, polePerp.Length() / std::max(pole.Length(), 1e-6f) * 2.0f);
+            midPerp = midPerp.Normalized();
+            polePerp = polePerp.Normalized();
+            poleAng = std::atan2(midPerp.Cross(polePerp).Dot(dir), midPerp.Dot(polePerp));
+        }
+        auto localAt = [&](float ang) { return (parentInv * Quat::sRotation(dir, ang) * align).Normalized(); };
+        auto costAt = [&](float ang) {
+            Quat q = localAt(ang);
+            float centred = std::fabs(limitAngles(j, q).GetX() - 0.5f * (j.twistMin + j.twistMax));
+            return 4.0f * excessOf(q) + poleWeight * (1.0f - std::cos(ang - poleAng)) +
+                   0.05f * (1.0f - poleWeight) * centred;
+        };
+        constexpr int kTries = 36;
+        float best = poleAng, bestCost = costAt(poleAng);
+        for (int i = 1; i < kTries; ++i) {
+            float ang = poleAng + (2.0f * kPi * i) / kTries;
+            float c = costAt(ang);
+            if (c < bestCost) {
+                bestCost = c;
+                best = ang;
+            }
+        }
+        for (float step = kPi / kTries; step > 0.004f; step *= 0.5f) {
+            for (float ang : {best - step, best + step}) {
+                float c = costAt(ang);
+                if (c < bestCost) {
+                    bestCost = c;
+                    best = ang;
+                }
+            }
+        }
+        Quat q = localAt(best);
+        return Aim{q, excessOf(q)};
+    };
 
-    Vec3 mid = align * u0;
-    Vec3 midPerp = mid - tDir * mid.Dot(tDir);
-    Vec3 polePerp = pole - tDir * pole.Dot(tDir);
-    Quat swivel = Quat::sIdentity();
-    if (midPerp.LengthSq() > 1e-8f && polePerp.LengthSq() > 1e-8f) {
-        midPerp = midPerp.Normalized();
-        polePerp = polePerp.Normalized();
-        float ang = std::atan2(midPerp.Cross(polePerp).Dot(tDir), midPerp.Dot(polePerp));
-        swivel = Quat::sRotation(tDir, ang);
+    // A target the limb cannot point at, such as one behind the back, is reached for as far as
+    // the joint goes, turning from the middle of its range towards the target, instead of being
+    // forced past the limit.
+    constexpr float kSlack = 0.02f;
+    Aim out = aim(tDir);
+    if (out.excess > kSlack) {
+        Vec3 home = (parentWorld * j.parentFrameOffset * v).Normalized();
+        Aim ok = aim(home);
+        float lo = 0.0f, hi = 1.0f;
+        for (int i = 0; i < 10 && ok.excess <= kSlack; ++i) {
+            float t = 0.5f * (lo + hi);
+            Aim a = aim(slerp(rotationBetween(home, tDir), Quat::sIdentity(), 1.0f - t) * home);
+            if (a.excess <= kSlack) {
+                lo = t;
+                ok = a;
+            } else {
+                hi = t;
+            }
+        }
+        if (ok.excess < out.excess) {
+            out = ok;
+            reached = false;
+        }
     }
-    Quat upperWorld = (swivel * align).Normalized();
-    return {(parentWorld.Conjugated() * upperWorld).Normalized(), lowerLocal, reached};
+    return {out.local, lowerLocal, reached};
+}
+
+Vec3 limitAngles(const JointDef &j, Quat local)
+{
+    Vec3 x = j.twistAxis.Normalized();
+    Vec3 z = x.Cross(j.planeAxis).Normalized();
+    Vec3 y = z.Cross(x);
+    Quat frame = Mat44(Vec4(x, 0), Vec4(y, 0), Vec4(z, 0), Vec4(0, 0, 0, 1)).GetQuaternion();
+    Quat q = (frame.Conjugated() * j.parentFrameOffset.Conjugated() * local * frame).Normalized();
+    if (q.GetW() < 0)
+        q = -q;
+    float twist = 2.0f * std::atan2(q.GetX(), q.GetW());
+    Quat swing = q * Quat::sRotation(Vec3::sAxisX(), twist).Conjugated();
+    if (swing.GetW() < 0)
+        swing = -swing;
+    return Vec3(twist, 2.0f * std::atan2(swing.GetY(), swing.GetW()), 2.0f * std::atan2(swing.GetZ(), swing.GetW()));
 }
 
 } // namespace rd

@@ -7,6 +7,7 @@
 #include "character/StandardCharacter.h"
 
 #include <cmath>
+#include <limits>
 
 namespace rd {
 
@@ -118,37 +119,32 @@ void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s
     Vec3 pelvisNow = ch.pivot(Part::Pelvis);
 
     const float size = bodyScale(def);
-    Vec3 shift = -s.error * (0.9f * feedback);
+    // Against the drift as well as the lean: answering the capture point alone, the body creeps
+    // off after a catch until it has to step again.
+    Vec3 shift = -(s.error + horizontal(s.comVel) * 0.25f) * (0.9f * feedback);
     float len = shift.Length();
     if (len > 0.15f * size)
         shift *= 0.15f * size / len;
 
-    float ankles = 0;
-    int n = 0;
+    // The legs hold a length, hip to ankle, not a pelvis height. Over a foot the hip sits at that
+    // length straight above it; as the body tips away it swings down on an arc about the ankle
+    // with the knee keeping its bend. Holding a height instead, the leg would lengthen to keep the
+    // hip up as the body tips, straightening the knee and pushing the body over and off the
+    // ground. On more than one foot, no leg is asked to be longer than its length.
+    const PartDef &pelvis = def.part(Part::Pelvis);
+    const float length = legLength(def) * lerp(0.80f, 0.985f, pelvisHeight);
+    Vec3 desired(pelvisNow.GetX() + shift.GetX(), 0.0f, pelvisNow.GetZ() + shift.GetZ());
+    float height = std::numeric_limits<float>::max();
     for (Side side : {Side::Left, Side::Right}) {
         if (!carries(side))
             continue;
-        ankles += ch.pivot(legOf(side).end).GetY();
-        ++n;
-    }
-    ankles /= float(std::max(n, 1));
-    const PartDef &pelvis = def.part(Part::Pelvis);
-    float hipToPelvis = pelvis.pivot.GetY() - def.part(Part::LeftUpperLeg).pivot.GetY();
-    float height = ankles + legLength(def) * lerp(0.80f, 0.985f, pelvisHeight) + hipToPelvis;
-    Vec3 desired(pelvisNow.GetX() + shift.GetX(), height, pelvisNow.GetZ() + shift.GetZ());
-
-    // No higher than the feet can be reached from. A foot out of reach has its leg driven dead
-    // straight, and two of those throw the body into the air.
-    float reach = legLength(def);
-    for (Side side : {Side::Left, Side::Right}) {
-        if (!reachLimit || !carries(side))
-            continue;
-        Vec3 hip = desired + rp * (def.part(legOf(side).upper).pivot - pelvis.pivot);
+        Vec3 offset = rp * (def.part(legOf(side).upper).pivot - pelvis.pivot);
         Vec3 ankle = ch.pivot(legOf(side).end);
-        float flat = horizontal(hip - ankle).Length();
-        float top = ankle.GetY() + std::sqrt(std::max(0.0f, reach * reach - flat * flat));
-        desired.SetY(desired.GetY() - std::max(0.0f, hip.GetY() - top));
+        float flat = horizontal(desired + offset - ankle).Length();
+        float up = std::sqrt(std::max(length * length - flat * flat, 0.16f * length * length));
+        height = std::min(height, ankle.GetY() + up - offset.GetY());
     }
+    desired.SetY(height < std::numeric_limits<float>::max() ? height : pelvisNow.GetY());
     // On both feet, rise from wherever the pelvis is when this takes over, at the pace of
     // someone straightening up, rather than springing to full height.
     if (stanceOnly < 0) {
@@ -226,8 +222,11 @@ void balanceArms(BehaviourContext &ctx, Muscles &m, const StandingController &ct
     }
 }
 
-// Protective stepping. Picks the foot to move, places it under where the body is heading and
-// repeats until the character is back in balance or runs out of steps.
+// Protective stepping as a feedback controller, not a script. Nothing in it runs on a clock: the
+// swing foot is pulled towards a landing point re-aimed every frame, lifted while it is far from
+// it and lowered as it gets near, and the step ends when the foot meets the ground; the weight
+// rolls from foot to foot between steps, faster the more urgent the fall; and how hard it tries
+// rises and fades with how much a step can still do, handing the body to the reflexes as it goes.
 class Stepper {
 public:
     int maxSteps = 5;
@@ -239,64 +238,237 @@ public:
     bool predictGround = true;
     float groundHeight = 0.0f;
     float settleSpeed = 1.0f; // keep stepping until the body is slower than this
+    // How a step is taken: how far outside the capture point and from the stance foot it lands,
+    // how far the stance knee gives under the weight (as a pelvis height), how firmly the swing
+    // leg is placed, and how far a hurried step can miss where it was meant to go.
+    float outside = 0.14f;
+    float minWidth = 0.15f;
+    float stanceHeight = 0.7f;
+    float scatter = 0.0f;
+    float swingStiffness = 1.0f;
+    float lean = 0.2f; // furthest the trunk leans against the fall, radians
+    Rng rng;
 
     bool done = false;
     bool failed = false;
     int steps = 0;
+    // How hard it is still trying, 0..1; what it drives is blended over the reflexes by this.
+    float effort = 1.0f;
 
-    // `foot` picks the foot to step with; -1 leaves it to the step planner.
     void begin(SimCharacter &ch, StandingController &ctrl, const StandState &s)
     {
         done = failed = false;
         steps = 0;
+        effort = 1.0f;
         mTime = 0;
-        plan(ch, ctrl, s, -1);
+        mLean = mFold = 0.0f;
+        mGivingUp = false;
+        // Nobody steps the instant they are pushed: the first step waits on a reaction.
+        mPhase = Phase::React;
+        mT = 0;
+        mReact = 0.08f + 0.06f * rng.uniform();
+        mNext = pickFoot(ch, ctrl, s);
     }
 
     void update(BehaviourContext &ctx, Muscles &m, StandingController &ctrl)
     {
         SimCharacter &ch = ctx.ch;
+        const float size = bodyScale(ch.def());
         mTime += ctx.dt;
-        mPhase += ctx.dt;
+        mT += ctx.dt;
         StandState s = ctrl.measure(ch);
-        if (!s.upright) {
-            failed = true;
+        float urgency = clamp01(s.outside / (0.25f * size));
+        updateEffort(ch, s, ctx.dt);
+        if (failed)
             return;
-        }
 
-        float tau = clamp01(mPhase / mDuration);
-        // Keep re-aiming while the foot is still in the air; the capture point keeps moving.
-        if (tau < 0.85f) {
-            Vec3 aim = landing(ch, ctrl, s, mSwing, (1.0f - tau) * mDuration);
-            mTo = mTo + (aim - mTo) * 0.3f;
+        switch (mPhase) {
+        case Phase::React:
+            ctrl.drive(ch, m, s);
+            if (mT >= mReact)
+                enter(Phase::Transfer);
+            break;
+        case Phase::Transfer: {
+            // The weight rolls over onto the foot that stays, the other unloading until it can
+            // be lifted. After a landing this is the moment on both feet in which the stumble is
+            // either caught or carried into the next step.
+            float time = lerp(0.14f, 0.04f, urgency);
+            float shift = smoothstep(mT / time);
+            if (steps > 0 && s.outside < 0.08f * size && horizontal(s.comVel).Length() < settleSpeed) {
+                done = true;
+                return;
+            }
+            transfer(ch, m, ctrl, mGivingUp ? 0.5f : 0.95f * shift);
+            if (mT >= time && !mGivingUp) {
+                if (steps >= maxSteps) {
+                    // Out of steps: nearly caught, it stands and lets the next wobble start it
+                    // off again; otherwise it stops trying.
+                    bool nearly = s.outside < 0.25f * size && horizontal(s.comVel).Length() < 0.8f;
+                    if (nearly) {
+                        done = true;
+                        return;
+                    }
+                    mGivingUp = true;
+                } else {
+                    startSwing(ch, ctrl, s);
+                }
+            }
+            break;
         }
-        // Lift first, then carry the foot over, then put it down. Moving a foot that still
-        // carries weight drags it and twists the pelvis instead.
-        float travel = smoothstep((tau - 0.2f) / 0.7f);
-        float lift = smoothstep(tau / 0.2f) * (1.0f - smoothstep((tau - 0.65f) / 0.35f));
-        Vec3 sole = mFrom + (mTo - mFrom) * travel;
-        sole += Vec3(0, 0.12f * bodyScale(ch.def()) * lift + 0.01f, 0);
-        Vec3 ankle = sole + ctrl.heading * ankleAboveSole(ch.def());
+        case Phase::Swing:
+            swing(ctx, m, ctrl, s);
+            break;
+        }
+        arms(ctx, m, ctrl, s);
+    }
+
+private:
+    enum class Phase { React, Transfer, Swing };
+
+    void enter(Phase p)
+    {
+        mPhase = p;
+        mT = 0;
+    }
+
+    // Both feet down, the weight moving over towards the foot that is not stepping next.
+    void transfer(SimCharacter &ch, Muscles &m, StandingController &ctrl, float shift)
+    {
+        int freeLeg = ctrl.freeLeg;
+        float freeShift = ctrl.freeShift, height = ctrl.pelvisHeight;
+        ctrl.freeLeg = int(mNext);
+        ctrl.freeShift = std::min(shift, 0.95f);
+        ctrl.pelvisHeight = std::min(height, stanceHeight);
+        ctrl.drive(ch, m, ctrl.measure(ch));
+        ctrl.freeLeg = freeLeg;
+        ctrl.freeShift = freeShift;
+        ctrl.pelvisHeight = height;
+    }
+
+    void startSwing(SimCharacter &ch, StandingController &ctrl, const StandState &s)
+    {
+        mSwing = mNext;
+        mStance = mSwing == Side::Left ? Side::Right : Side::Left;
+        mTo = landing(ch, ctrl, s, mSwing, 0.25f);
+        mMiss = Vec3::sZero();
+        mSpeed = 2.5f;
+        mStall = 0.0f;
+        if (scatter > 0.0f) {
+            // A hurried step is never placed exactly, nor swung at quite the same pace: it falls
+            // short or wide, faster ones more so.
+            const float size = bodyScale(ch.def());
+            Vec3 fwd = ctrl.heading * Vec3::sAxisZ(), left = ctrl.heading * Vec3::sAxisX();
+            float reach = scatter * size * (0.03f + 0.05f * clamp01(horizontal(s.comVel).Length() / 1.5f));
+            mMiss = fwd * (reach * rng.signedUniform() - 0.5f * reach) + left * (reach * rng.signedUniform());
+            mSpeed *= 1.0f + 0.15f * scatter * rng.signedUniform();
+        }
+        enter(Phase::Swing);
+    }
+
+    void swing(BehaviourContext &ctx, Muscles &m, StandingController &ctrl, const StandState &s)
+    {
+        SimCharacter &ch = ctx.ch;
+        const float size = bodyScale(ch.def());
+        Vec3 sole = soleCentre(ch, mSwing);
+        float d = horizontal(mTo - sole).Length();
+        // Re-aimed all the way down: the body keeps moving while the foot is in the air.
+        Vec3 aim = landing(ch, ctrl, s, mSwing, std::min(d / (mSpeed * size), 0.25f)) + mMiss;
+        mTo = mTo + (aim - mTo) * 0.3f;
+        Vec3 toGoal = horizontal(mTo - sole);
+        d = toGoal.Length();
+
+        // The leg pulls the foot a hand's breadth ahead of where it is, up off the ground while
+        // the goal is far and down onto it as it comes near; how fast it gets there is the leg's
+        // own doing. The knee is never quite straight, so the foot meets the ground soft.
+        // A foot that has stopped moving, at the end of what the hip allows or caught on
+        // something, comes down where it is.
+        float moving = (ch.velocity(legOf(mSwing).end) - s.comVel).Length();
+        mStall = mT > 0.12f && moving < 0.3f ? mStall + ctx.dt : std::max(0.0f, mStall - ctx.dt);
+        float lead = 0.15f * size;
+        Vec3 ahead = d > lead ? toGoal * (lead / d) : toGoal;
+        // Round the standing leg, not through it.
+        Vec3 left = ctrl.heading * Vec3::sAxisX();
+        float side = mSwing == Side::Left ? 1.0f : -1.0f;
+        float apart = horizontal(sole + ahead - soleCentre(ch, mStance)).Dot(left) * side;
+        if (apart < minWidth * size)
+            ahead += left * ((minWidth * size - apart) * side);
+        float clearance = 0.11f * size * smoothstep((d - 0.04f * size) / (0.14f * size)) * (1.0f - smoothstep(mStall / 0.1f));
+        // Clear of the ground means the lowest point of the foot clear of it, toe or heel, not the
+        // ankle: stepping back the foot hangs toe down under the bent knee.
         Limb l = legOf(mSwing);
-        Quat pelvisRot = ch.rotation(Part::Pelvis);
-        TwoBoneResult ik = legTo(ch, mSwing, ankle, ctrl.heading * Vec3::sAxisZ(), 0.99f);
-        Quat shank = pelvisRot * ik.upperLocal * ik.lowerLocal;
-        Quat foot = ctrl.heading * Quat::sRotation(Vec3::sAxisX(), -0.15f * std::sin(kPi * tau));
-        m.drive(l.upper, ik.upperLocal, 1.1f);
-        m.drive(l.lower, ik.lowerLocal, 1.0f);
+        const PartDef &footDef = ch.def().part(l.end);
+        const ShapeDef &box = footDef.shapes.front();
+        Vec3 base = footDef.pivot + box.a - Vec3(0, box.halfExtent.GetY(), 0);
+        Vec3 half(0, 0, box.halfExtent.GetZ());
+        float lowest = std::min(ch.pointOn(l.end, base + half).GetY(), ch.pointOn(l.end, base - half).GetY());
+        Vec3 rest = ctrl.heading * ankleAboveSole(ch.def());
+        float hang = std::max(ch.pivot(l.end).GetY() - lowest, rest.GetY());
+        Vec3 ankle = Vec3(sole.GetX() + rest.GetX(), mTo.GetY() + clearance + hang, sole.GetZ() + rest.GetZ()) + ahead;
+        TwoBoneResult ik = legTo(ch, mSwing, ankle, ctrl.heading * Vec3::sAxisZ(), 0.96f);
+        Quat shank = ch.rotation(Part::Pelvis) * ik.upperLocal * ik.lowerLocal;
+        Quat foot = ctrl.heading * Quat::sRotation(Vec3::sAxisX(), -1.2f * clearance / size);
+        // Full strength from the start: lifting a leg out from under the body takes it. What keeps
+        // the swing from snapping is that the leg is only ever pulled a little way from where it is.
+        float k = swingStiffness;
+        m.drive(l.upper, ik.upperLocal, 1.1f * k);
+        m.drive(l.lower, ik.lowerLocal, k);
         m.drive(l.end, limitDorsiflex(localFor(shank, foot), ctrl.maxDorsiflex), 0.6f);
 
-        // Stance leg holds the pelvis up and the trunk leaning slightly against the fall.
+        // The stance leg holds its length and the trunk leans against the fall.
         StandingController stance = ctrl;
         stance.feedback = 0.0f;
         stance.legStiffness = 1.0f;
         stance.trunkStiffness = 0.9f;
-        stance.pelvisHeight = std::min(ctrl.pelvisHeight, 0.7f);
+        stance.pelvisHeight = std::min(ctrl.pelvisHeight, stanceHeight);
         float fwdError = s.error.Dot(ctrl.heading * Vec3::sAxisZ());
-        stance.drive(ch, m, s, int(mStance), -std::clamp(fwdError * 0.8f, -0.2f, 0.2f));
+        // Bent at the hips against the fall, which also brings the weight back over the feet.
+        // The bend comes on over a fraction of a second: snapped into, it throws the hips back and
+        // pushes the body further over.
+        float ease = 1.0f - std::exp(-ctx.dt / 0.2f);
+        mLean += (-std::clamp(fwdError * 4.0f * lean, -lean, lean) - mLean) * (lean > 0.2f ? ease : 1.0f);
+        stance.drive(ch, m, s, int(mStance), mLean);
+        if (lean > 0.2f) {
+            // Going backwards the trunk folds forward over the hips; going forwards it stays
+            // pitched with the fall.
+            float back = std::max(0.0f, -horizontal(s.comVel).Dot(ctrl.heading * Vec3::sAxisZ()));
+            mFold += (std::min(lean, back * 0.5f) - mFold) * ease;
+            const Part spine[3] = {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine};
+            const float share[3] = {0.45f, 0.35f, 0.2f};
+            for (int i = 0; i < 3; ++i)
+                m.drive(spine[i], Quat::sRotation(Vec3::sAxisX(), mFold * share[i]), stance.trunkStiffness);
+        }
 
+        // Past the moment of lifting, a foot touching the ground is down wherever it is: a hurried
+        // or scuffed step that comes down short stays short.
+        bool landed = (ch.footOnGround(mSwing) && (mT > 0.15f || d < 0.05f * size)) || mT > 0.7f;
+        if (!landed)
+            return;
+        ++steps;
+        mNext = mStance;
+        enter(Phase::Transfer);
+    }
+
+    // Still trying while a step can still catch the body; past that the effort fades over a
+    // moment and the body goes over to the reflexes, rather than all at once.
+    void updateEffort(SimCharacter &ch, const StandState &s, float dt)
+    {
+        const float size = bodyScale(ch.def());
+        float beyond = smoothstep((s.outside - 0.7f * size) / (0.4f * size));
+        float bent = mFold + std::max(0.0f, mLean);
+        float over = smoothstep((trunkTilt(ch) - 0.55f - bent) / 0.35f);
+        float low = smoothstep((0.6f * size - (ch.pivot(Part::Pelvis).GetY() - s.ground)) / (0.15f * size));
+        float want = mGivingUp ? 0.0f : 1.0f - std::max({beyond, over, low});
+        effort += (want - effort) * (1.0f - std::exp(-dt / (want < effort ? 0.25f : 0.15f)));
+        if (effort < 0.05f)
+            failed = true;
+    }
+
+    void arms(BehaviourContext &ctx, Muscles &m, StandingController &ctrl, const StandState &s)
+    {
+        SimCharacter &ch = ctx.ch;
         if (windmill) {
-            // The windmill gives the arms over to the reflexes as a hit becomes certain.
+            // The windmill gives the arms over to the reflexes as a hit becomes certain, which it
+            // is not while the steps can still catch the body.
             std::array<JointDrive, kNumParts> below = ch.drives();
             WindmillArms arms;
             arms.velocity = 0.4f + 0.6f * armsSpeed;
@@ -308,31 +480,12 @@ public:
             arms.assist = true;
             arms.drive(m, mTime, armsStrength, clamp01(mTime / 0.2f));
             if (ctx.reflexes)
-                m.blendOver(below, armsMask(), 1.0f - smoothstep(ctx.reflexes->impact() * 2.0f));
+                m.blendOver(below, armsMask(), 1.0f - smoothstep(ctx.reflexes->impact() * (1.0f - effort) * 2.0f));
         } else {
             balanceArms(ctx, m, ctrl, s, muscle(armsStrength) * 0.6f);
         }
-
-        const float size = bodyScale(ch.def());
-        float miss = horizontal(soleCentre(ch, mSwing) - mTo).Length();
-        bool landed = tau >= 1.0f || (tau > 0.6f && ch.footOnGround(mSwing) && miss < 0.15f * size);
-        if (!landed)
-            return;
-        ++steps;
-        StandState after = ctrl.measure(ch);
-        // Caught once the capture point is back between the feet, even in a staggered stance.
-        if (after.outside < 0.08f * size && horizontal(after.comVel).Length() < settleSpeed) {
-            done = true;
-            return;
-        }
-        if (steps >= maxSteps) {
-            failed = true;
-            return;
-        }
-        plan(ch, ctrl, after, int(mSwing));
     }
 
-private:
     // Where the swing foot should land so that, at touchdown, it sits just beyond the capture
     // point. With the stance foot as the pivot the capture point runs away exponentially:
     // xi(t) = p + (xi0 - p) * exp(omega * t).
@@ -344,7 +497,7 @@ private:
         float h = std::max(0.5f * size, s.com.GetY() - st.GetY());
         float omega = std::sqrt(kGravity / h);
         Vec3 xi = s.capture;
-        Vec3 predicted = horizontal(st) + (xi - horizontal(st)) * std::exp(omega * std::max(remaining, 0.0f));
+        Vec3 predicted = horizontal(st) + (xi - horizontal(st)) * std::exp(omega * std::clamp(remaining, 0.0f, 0.5f));
         Vec3 dir = (predicted - horizontal(st)).NormalizedOr(ctrl.heading * Vec3::sAxisZ());
         float speed = horizontal(s.comVel).Length();
         Vec3 land = predicted + dir * (0.05f * size + 0.08f * speed);
@@ -354,53 +507,46 @@ private:
         Vec3 left = ctrl.heading * Vec3::sAxisX();
         float side = swing == Side::Left ? 1.0f : -1.0f;
         float beyond = (land - predicted).Dot(left) * side;
-        if (beyond < 0.14f * size)
-            land += left * ((0.14f * size - beyond) * side);
+        if (beyond < outside * size)
+            land += left * ((outside * size - beyond) * side);
         Vec3 d = horizontal(land - st);
         float out = d.Dot(left) * side;
-        if (out < 0.15f * size)
-            d += left * ((0.15f * size - out) * side);
+        if (out < minWidth * size)
+            d += left * ((minWidth * size - out) * side);
         if (d.Length() > 0.8f * size)
             d = d.Normalized() * 0.8f * size;
         float ground = predictGround ? st.GetY() : groundHeight;
         return Vec3(st.GetX() + d.GetX(), ground, st.GetZ() + d.GetZ());
     }
 
-    void plan(SimCharacter &ch, StandingController &ctrl, const StandState &s, int lastSwing)
+    // The first step: sideways, the foot on that side; otherwise the trailing foot, the one
+    // further from where the body is heading. Then the feet take turns.
+    Side pickFoot(SimCharacter &ch, StandingController &ctrl, const StandState &s)
     {
         Vec3 fwd = ctrl.heading * Vec3::sAxisZ();
         Vec3 left = ctrl.heading * Vec3::sAxisX();
-        Vec3 soles[2] = {soleCentre(ch, Side::Left), soleCentre(ch, Side::Right)};
-
-        Side swing;
         float lateral = s.error.Dot(left);
-        if (lastSwing >= 0) {
-            swing = lastSwing == 0 ? Side::Right : Side::Left;
-        } else if (std::fabs(lateral) > 0.6f * std::fabs(s.error.Dot(fwd))) {
-            swing = lateral > 0 ? Side::Left : Side::Right;
-        } else {
-            // Step with the foot further from where the body is heading (the trailing foot).
-            float dl = horizontal(soles[0] - s.capture).LengthSq();
-            float dr = horizontal(soles[1] - s.capture).LengthSq();
-            swing = dl > dr ? Side::Left : Side::Right;
-        }
-        mDuration = 0.3f;
-        mTo = landing(ch, ctrl, s, swing, mDuration);
-        mFrom = soles[int(swing)];
-        mSwing = swing;
-        mStance = swing == Side::Left ? Side::Right : Side::Left;
-        mPhase = 0;
-        float dist = horizontal(mTo - mFrom).Length();
-        mDuration = 0.24f + 0.2f * clamp01(dist / 0.6f);
+        if (std::fabs(lateral) > 0.6f * std::fabs(s.error.Dot(fwd)))
+            return lateral > 0 ? Side::Left : Side::Right;
+        float dl = horizontal(soleCentre(ch, Side::Left) - s.capture).LengthSq();
+        float dr = horizontal(soleCentre(ch, Side::Right) - s.capture).LengthSq();
+        return dl > dr ? Side::Left : Side::Right;
     }
 
+    Phase mPhase = Phase::React;
+    float mT = 0.0f;
+    float mReact = 0.1f;
+    Side mNext = Side::Left;
     Side mSwing = Side::Left;
     Side mStance = Side::Right;
-    Vec3 mFrom = Vec3::sZero();
     Vec3 mTo = Vec3::sZero();
-    float mPhase = 0.0f;
-    float mDuration = 0.3f;
+    Vec3 mMiss = Vec3::sZero();
+    float mSpeed = 2.5f;
+    float mStall = 0.0f;
+    bool mGivingUp = false;
     float mTime = 0.0f;
+    float mLean = 0.0f;
+    float mFold = 0.0f;
 };
 
 // Stands on both feet and steps whenever the capture point leaves them. Shared by the
@@ -433,7 +579,13 @@ public:
             // Stepping, it keeps trying until a hit is all but certain, rather than half giving up
             // and taking feeble steps that only need more.
             float from = mStepping ? 0.6f : 0.3f;
-            m.blendOver(below, kAllParts, 1.0f - smoothstep((ctx.reflexes->impact() - from) / 0.3f));
+            float trying = mStepping ? stepper.effort : 1.0f;
+            if (mStepping) {
+                ReflexGoals g;
+                g.catching = stepper.effort;
+                ctx.reflexes->ask(g);
+            }
+            m.blendOver(below, kAllParts, trying * (1.0f - smoothstep((ctx.reflexes->impact() - from) / 0.3f)));
             // A flinch takes the arms for a moment before balancing has them back.
             m.blendOver(below, armsMask(), 1.0f - smoothstep(ctx.reflexes->startle() / 0.3f));
         }
@@ -458,6 +610,21 @@ private:
             mSinceStep = 0.0f;
         }
         ctrl.updateHeading(ch, ctx.dt, mStepping && stepper.squarely);
+        if (mStepping && !stepper.squarely) {
+            // Carried off sideways, it turns into the stumble over the next steps, as stepping
+            // forwards or backwards catches far more than stepping across. Moving fast, more.
+            Vec3 v = horizontal(ch.centreOfMassVelocity());
+            Vec3 fwd = ctrl.heading * Vec3::sAxisZ();
+            float speed = v.Length();
+            if (speed > 0.2f) {
+                float a = std::atan2(fwd.Cross(v).GetY(), fwd.Dot(v));
+                // Square to the way it is going, facing it unless it is mostly going backwards.
+                if (std::fabs(a) > 0.65f * kPi)
+                    a -= std::copysign(kPi, a);
+                float rate = 1.5f * clamp01((speed - 0.2f) / 0.8f) * ctx.dt;
+                ctrl.heading = (Quat::sRotation(Vec3::sAxisY(), std::clamp(a, -rate, rate)) * ctrl.heading).Normalized();
+            }
+        }
         float settled = mStepping ? 0.0f : smoothstep((mSinceStep - 0.5f) / 2.0f);
         Reflexes::Idle idle = ctx.reflexes ? ctx.reflexes->idle() : Reflexes::Idle{};
         ctrl.sway = idle.sway * settled;
@@ -545,6 +712,7 @@ private:
         if (stepper.done) {
             mStepping = false;
             mSinceStep = 0;
+
         } else if (stepper.failed) {
             mFailed = true;
         }
@@ -668,7 +836,17 @@ public:
         // A stagger carries on with the momentum of the knock instead of stopping as soon as the
         // feet are back under the body.
         st.settleSpeed = 0.35f;
+        // Reeling steps: the stance leg giving under the weight, the swing leg loose, the trunk
+        // bent against the fall, and the feet landing closer under the body and never quite where
+        // they were meant to.
+        st.outside = 0.12f;
+        st.minWidth = 0.14f;
+        st.stanceHeight = 0.65f;
+        st.swingStiffness = 0.75f;
+        st.scatter = 0.5f;
+        st.lean = 0.45f;
         if (!mStarted) {
+            st.rng = Rng(uint64_t(p.integer("Random number seed")) * 0x9E3779B97F4A7C15ull + 7);
             mBal.ctrl.updateHeading(ch, ctx.dt, false);
             StandState s = mBal.ctrl.measure(ch);
             if (!s.anyFootDown() || !s.upright)
@@ -811,7 +989,6 @@ private:
             mLanding.maxDorsiflex = 0.55f;
             mLanding.legDamping = 1.0f;
             mLanding.riseSpeed = 100.0f;
-            mLanding.reachLimit = false;
         }
     }
 
@@ -1051,7 +1228,7 @@ void reg::balance(std::vector<BehaviourInfo> &out)
                    {pBool("Apply arms windmill", true), pBool("Stagger squarely", false),
                     pBool("Predict ground height", true), pFloat("Ground height", -100, 100, 0.0f),
                     pFloat("Ground Size", -100, 100, 0.8f), pInt("Maximum steps", 1, 20, 5),
-                    pFloat("Arms speed", 0, 1, 0.8f), pFloat("Arms strength", 0, 1, 0.6f)},
+                    pFloat("Arms speed", 0, 1, 0.8f), pFloat("Arms strength", 0, 1, 0.6f), pSeed()},
                    make<Stagger>()});
     out.push_back({"Jump",
                    C::WholeBody,

@@ -101,6 +101,7 @@ void Reflexes::ask(const ReflexGoals &g)
     mGoals.squat = std::max(mGoals.squat, g.squat);
     if (g.freeLeg >= 0)
         mGoals.freeLeg = g.freeLeg;
+    mGoals.catching = std::max(mGoals.catching, g.catching);
 }
 
 Reflexes::Sensed Reflexes::sense(const SimCharacter &ch) const
@@ -242,7 +243,11 @@ void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, bool en
         mLimbAlarm[i] = approach(mLimbAlarm[i], mThreat * mLimbGain[i], mLimbRise[i], 0.3f, dt);
     mUnsupported = approach(mUnsupported, awake ? 1.0f - std::max(s.support, s.lying) : 0.0f, 0.08f, 0.2f, dt);
     // A jolt sets off a flinch that peaks fast and dies away; each one leaves the next weaker.
-    float jolt = awake ? std::min(1.0f, surprise(s, dt) * (1.0f - 0.7f * mHabituation) * startleGain * 1.6f) : 0.0f;
+    // Going down or down already, hitting the ground is no surprise: the body is braced for it and
+    // only the bumps of landing would set it off, over and over.
+    float expected = std::max(smoothstep(mThreat / 0.4f), s.lying);
+    float jolt = awake ? std::min(1.0f, surprise(s, dt) * (1.0f - 0.7f * mHabituation) * (1.0f - expected) * startleGain * 1.6f)
+                       : 0.0f;
     mStartle = std::max(jolt, approach(mStartle, 0.0f, 0.45f, 0.45f, dt));
     mHabituation = approach(mHabituation, std::min(1.0f, mStartle * 2.0f), 0.2f, 4.0f, dt);
     for (Side side : {Side::Left, Side::Right}) {
@@ -264,6 +269,18 @@ void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, bool en
 
     driveTrunkAndLegs(ch, tone);
     driveArms(ch, tone);
+    if (s.lying > 0.0f) {
+        // Down on the ground, an arm stays where it landed rather than being hauled back into a
+        // pose through the air.
+        Pose now = ch.currentPose();
+        for (Side side : {Side::Left, Side::Right}) {
+            Limb l = armOf(side);
+            for (Part p : {l.shoulderOrHip, l.upper, l.lower, l.end}) {
+                JointDrive &d = ch.drives()[idx(p)];
+                set(ch, p, slerp(d.target, now.local[idx(p)], s.lying), d.stiffness, d.damping);
+            }
+        }
+    }
     driveHead(ch, s, tone);
     driveStartle(ch, tone);
 
@@ -405,16 +422,20 @@ void Reflexes::driveArms(SimCharacter &ch, float tone)
     float lag = mArmLag * (mActive.armsSpeed >= 0 ? 1.0f - 0.7f * mActive.armsSpeed : 1.0f);
     float spread = mActive.armsApart >= 0 ? 0.08f + 0.3f * mActive.armsApart : mSpread;
     float strength = mActive.armsStrength >= 0 ? lerp(0.5f, 1.5f, mActive.armsStrength) : 1.0f;
+    // A step that will catch the body leaves the hands where they are.
+    float impact = mImpact * (1.0f - clamp01(mActive.catching));
+    // Hands go out to break a fall a shoulder's width apart, not together.
+    float shoulders = 0.5f * (ch.pivot(Part::LeftUpperArm) - ch.pivot(Part::RightUpperArm)).Length();
 
     for (Side side : {Side::Left, Side::Right}) {
         int si = side == Side::Left ? 0 : 1;
         Limb l = armOf(side);
         float sign = side == Side::Left ? 1.0f : -1.0f;
-        float urge = mHaveImpact ? mImpact - (si == mLeadArm ? 0.0f : lag) : 0.0f;
+        float urge = mHaveImpact ? impact - (si == mLeadArm ? 0.0f : lag) : 0.0f;
         float w = smoothstep(urge * gain);
         float give = 1.0f - 0.65f * mHandLoad[si];
         float alarm = mLimbAlarm[si];
-        float k = (tone + kAlert + 0.45f * alarm + (0.2f + 0.7f * mImpact) * w * strength) * give;
+        float k = (tone + kAlert + 0.45f * alarm + (0.2f + 0.7f * impact) * w * strength) * give;
         // A loaded arm yields slowly and soaks up the landing rather than springing back.
         float damping = (1.0f + mThreat) * (1.0f + 1.5f * mHandLoad[si]);
         if (w <= 0.0f)
@@ -424,7 +445,7 @@ void Reflexes::driveArms(SimCharacter &ch, float tone)
         Vec3 wobble = Vec3(mNoise[si * 2].sample(mTime * 1.3f), mNoise[si * 2 + 1].sample(mTime * 1.3f),
                            mNoise[3 - si].sample(mTime * 1.1f + 5.0f)) *
                       (0.07f * mThreat);
-        Vec3 target = mImpactPoint + mImpactNormal * 0.05f + lateral * (sign * spread) + wobble;
+        Vec3 target = mImpactPoint + mImpactNormal * 0.05f + lateral * (sign * (shoulders + 0.5f * spread)) + wobble;
         Vec3 reach = target - shoulder;
         if (reach.Length() > 0.62f)
             target = shoulder + reach.Normalized() * 0.62f;

@@ -47,4 +47,8 @@ struct TwoBoneResult {
 TwoBoneResult solveTwoBone(const CharacterDef &def, Limb limb, Quat parentWorld, Vec3 rootPivot, Vec3 target,
                            Vec3 pole, float reach = 0.98f);
 
+// A joint's local rotation as the angles its limits are set in: twist, swing about Y, swing
+// about Z.
+Vec3 limitAngles(const JointDef &j, Quat local);
+
 } // namespace rd

@@ -21,6 +21,9 @@ struct ReflexGoals {
     // A leg wanted for something other than standing, 0 = left, 1 = right: the weight goes onto
     // the other one.
     int freeLeg = -1;
+    // How sure a behaviour is that what it is doing will save the body, 0..1: a step that will
+    // catch a stumble. The hands only go out for the ground as far as it is not.
+    float catching = 0.0f;
 };
 
 // The always-on layer under every behaviour. It senses the body with a short neural delay and
