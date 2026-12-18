@@ -23,8 +23,6 @@ using Axis = JPH::SixDOFConstraintSettings::EAxis;
 constexpr float kStiffnessPerTorque = 6.0f;
 // Damping as a time constant: damping = stiffness * kDampingTime.
 constexpr float kDampingTime = 0.05f;
-// At the least, this fraction of critical damping for the load beyond the joint.
-constexpr float kDampingRatio = 0.8f;
 // Muscle activation: tensing takes a few hundredths of a second, letting go a little longer, and
 // a new target is moved to over a similar time rather than jumped to.
 constexpr float kActivationTime = 0.03f;
@@ -310,8 +308,11 @@ void SimCharacter::applyDrives(float strengthScale, float dt)
             // Muscle damps in proportion to what it moves, so a weakly held limb settles instead of
             // ringing on its spring.
             float dampingScale = std::clamp(d.damping, 0.05f, 3.0f);
-            float damping = dampingScale * std::max(stiffness * kDampingTime,
-                                                    2.0f * kDampingRatio * std::sqrt(stiffness * mDistalInertia[i]));
+            // What a behaviour asks for scales the stiffness-bound part; the floor stays a
+            // fraction of critical, or a tense body would move as if through syrup.
+            float damping = std::max(stiffness * kDampingTime * dampingScale,
+                                     2.0f * mDampingRatio * std::min(dampingScale, 1.0f) *
+                                         std::sqrt(stiffness * mDistalInertia[i]));
             // Room for that damping, which a weak muscle's force limit would otherwise clip into a
             // judder.
             float floor = mDistalInertia[i] > 0.0f ? 0.5f : 0.0f;

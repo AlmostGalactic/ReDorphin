@@ -107,6 +107,7 @@ void Simulator::reset(const Scene &scene)
         const CharacterInstance &c = scene.characters[i];
         auto ch = std::make_unique<SimCharacter>(*mWorld, standardCharacter(), uint16_t(i + 1), scene.initialPose(int(i)),
                                                  c.material);
+        ch->setDampingRatio(c.muscleDamping);
         if (c.velocity.LengthSq() > 0)
             ch->setPose(scene.initialPose(int(i)), c.velocity);
         mChars.push_back(std::move(ch));

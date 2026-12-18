@@ -64,6 +64,7 @@ public:
     void resetDrives();
     // Muscles take a moment to tense and to let go, so what is applied trails what was asked for.
     void applyDrives(float strengthScale, float dt);
+    void setDampingRatio(float r) { mDampingRatio = r; }
 
     void addImpulse(Part p, Vec3 impulse);
     void addImpulseAt(Part p, Vec3 impulse, Vec3 worldPoint);
@@ -99,6 +100,7 @@ private:
     std::array<float, kNumParts> mDistalInertia{};
     std::array<JointDrive, kNumParts> mApplied;
     bool mAppliedSet = false;
+    float mDampingRatio = 0.4f;
     std::array<bool, kNumParts> mLeg{};
     JPH::Ref<JPH::GroupFilterTable> mFilter;
 };

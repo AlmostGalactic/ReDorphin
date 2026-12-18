@@ -24,6 +24,7 @@ struct CharacterInstance {
     Vec3 velocity = Vec3::sZero();
     Material material = Material::Skin;
     float muscleTone = 0.08f;      // resting stiffness when no behaviour drives a joint
+    float muscleDamping = 0.4f;    // fraction of critical damping for what each limb swings
     uint32_t colour = 0xffe6e6e6;
     uint32_t trimColour = 0xffe0a47e; // joint rings on the mannequin
 };

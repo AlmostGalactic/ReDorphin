@@ -279,6 +279,9 @@ void characterProperties(Editor &ed, int index)
     ImGui::SliderFloat("Muscle tone", &c.muscleTone, 0.0f, 0.6f, "%.2f");
     track(ed);
     help("How firmly joints hold the standing pose when no behaviour is driving them.");
+    ImGui::SliderFloat("Muscle damping", &c.muscleDamping, 0.0f, 1.0f, "%.2f");
+    track(ed);
+    help("How quickly limbs settle. Low lets them swing past and back; high stops them dead.");
     materialCombo(ed, "Material", c.material);
     ImGui::SeparatorText("Starting pose");
     if (ImGui::Button("Capture at playhead")) {
