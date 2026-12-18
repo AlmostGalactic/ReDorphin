@@ -35,6 +35,7 @@ public:
     Vec3 impactPoint() const { return mImpactPoint; }
     Vec3 impactNormal() const { return mImpactNormal; }
     float timeToImpact() const { return mTimeToImpact; }
+    int leadArm() const { return mLeadArm; } // the arm that goes out first, 0 = left
 
     // The small restless movement of someone standing at ease, for a behaviour holding the body
     // up to carry out: the body sways, the weight settles on one leg and then the other, and the

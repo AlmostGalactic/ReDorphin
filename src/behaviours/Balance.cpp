@@ -164,38 +164,55 @@ void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s
         // a lean that never comes back.
         m.drive(l.end, limitDorsiflex(localFor(shank, foot), maxDorsiflex), legStiffness * (stanceOnly < 0 ? 1.7f : 0.9f));
     }
-    // The shoulders tilt back against the pelvis; the chest opens on the in-breath. The head is
-    // left to the reflexes, which keep it level and looking about.
+    // The trunk bends against the imbalance, forward when tipping backwards, arching a little when
+    // tipping forwards and sideways away from a sideways tip; at ease the shoulders tilt back against the pelvis and the
+    // chest opens on the in-breath. The head is left to the reflexes, which keep it level and
+    // looking about.
+    Vec3 e = heading.Conjugated() * s.error;
+    // Only on one leg: on both, bending at the hips shoves the pelvis the other way and feeds the
+    // very error it answers.
+    float flex = stanceOnly < 0 ? 0.0f : std::clamp(-e.GetZ() * 1.5f, -0.1f, 0.35f);
+    float bend = std::clamp(e.GetX() * 1.2f, -0.12f, 0.12f);
+    const float share[3] = {0.5f, 0.3f, 0.2f};
     const float inhale[3] = {0.0f, -0.012f, -0.025f};
     const Part spine[3] = {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine};
     for (int i = 0; i < 3; ++i)
-        m.drive(spine[i], Quat::sRotation(Vec3::sAxisZ(), -0.45f * roll) * Quat::sRotation(Vec3::sAxisX(), inhale[i] * breath),
+        m.drive(spine[i],
+                Quat::sRotation(Vec3::sAxisZ(), bend * share[i] - 0.45f * roll) *
+                    Quat::sRotation(Vec3::sAxisX(), flex * share[i] + inhale[i] * breath),
                 trunkStiffness);
 }
 
 namespace {
 
-void balanceArms(SimCharacter &ch, Muscles &m, const StandingController &ctrl, const StandState &s, float strength)
+void balanceArms(BehaviourContext &ctx, Muscles &m, const StandingController &ctrl, const StandState &s, float strength)
 {
-    // Arms go out against the direction of imbalance, like someone on a narrow beam. Only held, so
-    // anything else using the arms wins.
+    // Arms go out against the imbalance: thrown forward when tipping backwards, a little back when
+    // tipping forwards, out to the far side when tipping sideways, elbows bending as it gets
+    // worse. One arm leads and the other goes less far. Only held, so anything else using the arms
+    // wins.
     Quat inv = ctrl.heading.Conjugated();
     Vec3 e = inv * s.error;
     float lateral = std::clamp(e.GetX() * 6.0f, -1.0f, 1.0f);
-    float fore = std::clamp(e.GetZ() * 5.0f, -1.0f, 1.0f);
+    float back = std::clamp(-e.GetZ() * 6.0f, 0.0f, 1.0f);
+    float ahead = std::clamp(e.GetZ() * 6.0f, 0.0f, 1.0f);
+    float urgency = std::max({std::fabs(lateral), back, ahead});
+    int lead = ctx.reflexes ? ctx.reflexes->leadArm() : 0;
     for (Side side : {Side::Left, Side::Right}) {
         Limb l = armOf(side);
         bool left = side == Side::Left;
-        float out = 0.12f + 0.9f * std::max(0.0f, left ? -lateral : lateral) + 0.3f * std::fabs(fore);
-        Quat shoulder = Quat::sRotation(Vec3::sAxisZ(), out) * Quat::sRotation(Vec3::sAxisX(), 0.5f * fore);
+        float share = int(side) == lead ? 1.0f : 0.7f;
+        float out = 0.12f + share * (0.9f * std::max(0.0f, left ? -lateral : lateral) + 0.25f * urgency);
+        float flex = share * (-1.3f * back + 0.4f * ahead);
+        Quat shoulder = Quat::sRotation(Vec3::sAxisZ(), out) * Quat::sRotation(Vec3::sAxisX(), flex);
         if (!left)
             shoulder = mirrorQuat(shoulder);
-        m.hold(l.upper, shoulder, strength);
-        m.hold(l.lower, Quat::sRotation(-Vec3::sAxisX(), 0.3f), strength * 0.7f);
-        m.hold(l.shoulderOrHip, Quat::sIdentity(), strength * 0.6f);
-        m.hold(l.end, Quat::sIdentity(), strength * 0.3f);
+        float k = strength * (1.0f + 0.6f * urgency);
+        m.hold(l.upper, shoulder, k);
+        m.hold(l.lower, Quat::sRotation(-Vec3::sAxisX(), 0.35f + 0.6f * urgency * share), k * 0.7f);
+        m.hold(l.shoulderOrHip, Quat::sIdentity(), k * 0.6f);
+        m.hold(l.end, Quat::sIdentity(), k * 0.3f);
     }
-    (void)ch;
 }
 
 // Protective stepping. Picks the foot to move, places it under where the body is heading and
@@ -281,7 +298,7 @@ public:
             if (ctx.reflexes)
                 m.blendOver(below, armsMask(), 1.0f - smoothstep(ctx.reflexes->impact() * 2.0f));
         } else {
-            balanceArms(ch, m, ctrl, s, muscle(armsStrength) * 0.6f);
+            balanceArms(ctx, m, ctrl, s, muscle(armsStrength) * 0.6f);
         }
 
         float miss = horizontal(soleCentre(ch, mSwing) - mTo).Length();
@@ -447,7 +464,7 @@ private:
                 ctrl.drive(ch, m, s);
                 ctrl.pelvisHeight = height;
                 if (arms)
-                    balanceArms(ch, m, ctrl, s, 0.35f);
+                    balanceArms(ctx, m, ctrl, s, 0.35f);
                 else
                     m.holdPose(relaxedStandingPose(), armsMask(), 0.3f);
                 return;
@@ -833,7 +850,7 @@ public:
             mCtrl.pelvisHeight = lerp(0.6f, 0.0f, smoothstep(mT / 0.25f));
             mCtrl.legStiffness = legs * 0.85f;
             mCtrl.drive(ch, m, s, -1, 0.3f);
-            balanceArms(ch, m, mCtrl, s, 0.35f);
+            balanceArms(ctx, m, mCtrl, s, 0.35f);
         } else if (ctx.reflexes) {
             ctx.reflexes->ask({1.0f, -1.0f, p.get("Arms urgency"), -1.0f});
         }
