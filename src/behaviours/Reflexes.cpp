@@ -13,6 +13,8 @@ namespace {
 constexpr Part kSensed[3] = {Part::Head, Part::UpperSpine, Part::Pelvis};
 // How much a predicted hit of each sensed part matters; landing on the backside is less alarming.
 constexpr float kImpactWeight[3] = {1.0f, 1.0f, 0.7f};
+// A conscious body is never quite as limp as its resting tone, and tenses hard when threatened.
+constexpr float kAlert = 0.1f;
 
 float approach(float current, float target, float riseTime, float fallTime, float dt)
 {
@@ -197,7 +199,7 @@ void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, float d
     }
 
     static const Pose relaxed = relaxedStandingPose();
-    float braced = tone + 0.25f * mThreat;
+    float braced = tone + kAlert + 0.5f * mThreat;
     float damping = 1.0f + mThreat;
     for (int i = 1; i < kNumParts; ++i)
         set(ch, Part(i), relaxed.local[i], braced, damping);
@@ -236,7 +238,7 @@ void Reflexes::driveHead(SimCharacter &ch, const Sensed &s, float tone)
     if (angle > 1.2f)
         rel *= 1.2f / angle;
     Quat half = fromRotationVector(rel * 0.5f);
-    float k = tone + 0.12f * s.support + 0.5f * mThreat;
+    float k = tone + kAlert + 0.12f * s.support + 0.6f * mThreat;
     set(ch, Part::Neck, half, k, 1.0f + mThreat);
     set(ch, Part::Head, half, k, 1.0f + mThreat);
 }
@@ -265,7 +267,7 @@ void Reflexes::driveArms(SimCharacter &ch, float tone)
         float urge = mHaveImpact ? mImpact - (si == mLeadArm ? 0.0f : lag) : 0.0f;
         float w = smoothstep(urge * gain);
         float give = 1.0f - 0.65f * mHandLoad[si];
-        float k = (tone + 0.25f * mThreat + (0.2f + 0.7f * mImpact) * w * strength) * give;
+        float k = (tone + kAlert + 0.45f * mThreat + (0.2f + 0.7f * mImpact) * w * strength) * give;
         float damping = 1.0f + mThreat;
         if (w <= 0.0f)
             continue;
@@ -290,12 +292,12 @@ void Reflexes::driveTrunkAndLegs(SimCharacter &ch, float tone)
 {
     static const Pose relaxed = relaxedStandingPose();
     float curl = mThreat * (0.35f + 0.65f * mUnsupported) * mCurlGain;
-    float spineK = tone + 0.35f * mThreat;
+    float spineK = tone + kAlert + 0.6f * mThreat;
     for (Part p : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
         set(ch, p, Quat::sRotation(Vec3::sAxisX(), 0.2f * curl), spineK, 1.0f + mThreat);
 
     float tuck = mThreat * mUnsupported;
-    float legK = tone + 0.3f * mThreat;
+    float legK = tone + kAlert + 0.55f * mThreat;
     for (Side side : {Side::Left, Side::Right}) {
         Limb l = legOf(side);
         float t = tuck * (1.0f + 0.25f * mNoise[side == Side::Left ? 0 : 1].sample(mTime * 0.7f + 11.0f));
