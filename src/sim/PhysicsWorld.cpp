@@ -156,6 +156,7 @@ private:
             c.supportHeight = point.GetY();
         c.touching = true;
         c.touchingEnvironment = c.touchingEnvironment || env;
+        c.touchingOther = c.touchingOther || other.owner != self.owner;
         c.normal = normal;
         c.point = point;
     }

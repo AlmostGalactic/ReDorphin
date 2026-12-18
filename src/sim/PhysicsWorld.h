@@ -52,6 +52,7 @@ struct BodyTag {
 struct ContactState {
     bool touching = false;
     bool touchingEnvironment = false;
+    bool touchingOther = false;   // anything but the body it belongs to
     Vec3 normal = Vec3::sZero();  // points away from the other body
     Vec3 point = Vec3::sZero();
     float supportHeight = 0.0f;   // highest environment contact point this step

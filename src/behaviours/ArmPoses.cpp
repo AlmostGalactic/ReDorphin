@@ -1,6 +1,12 @@
 #include "behaviours/Motor.h"
 #include "behaviours/Registry.h"
 
+#include <Jolt/Physics/Body/BodyInterface.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/TransformedShape.h>
+#include <Jolt/Physics/PhysicsSystem.h>
+
 #include <cmath>
 
 namespace rd {
@@ -140,6 +146,23 @@ private:
     bool mActive[2] = {false, false};
 };
 
+// The point on an object nearest to `from` along the line to its centre, so that a limb aimed
+// at a solid object touches it instead of driving into it.
+Vec3 nearSurface(BehaviourContext &ctx, const ObjectRef &ref, Vec3 from, Vec3 centre)
+{
+    Vec3 ray = centre - from;
+    if (ray.LengthSq() < 1e-6f)
+        return centre;
+    JPH::BodyInterface &bi = ctx.world.physics().system().GetBodyInterfaceNoLock();
+    float nearest = 1.0f;
+    for (JPH::BodyID id : ctx.world.objectBodies(ref)) {
+        JPH::RayCastResult hit;
+        if (bi.GetTransformedShape(id).CastRay(JPH::RRayCast(from, ray), hit))
+            nearest = std::min(nearest, hit.mFraction);
+    }
+    return from + ray * nearest;
+}
+
 // Tracks a target object over time, optionally leading it by its velocity.
 struct Tracker {
     Vec3 pos = Vec3::sZero();
@@ -148,7 +171,7 @@ struct Tracker {
     Vec3 predicted = Vec3::sZero();
 
     void update(BehaviourContext &ctx, const ObjectList &targets, bool predict, float rate, Vec3 offset,
-                float trajectoryOffset)
+                float trajectoryOffset, const Vec3 *from = nullptr)
     {
         valid = false;
         if (targets.empty())
@@ -157,6 +180,8 @@ struct Tracker {
         if (!ctx.world.objectState(targets.back(), p, v))
             return;
         valid = true;
+        if (from)
+            p = nearSurface(ctx, targets.back(), *from, p);
         sinceUpdate += ctx.dt;
         if (!predict) {
             predicted = p;
@@ -189,8 +214,10 @@ public:
             Tracker &tr = mHands[int(s)];
             Vec3 offset(p.get(pre + "interception offset X"), p.get(pre + "interception offset Y"),
                         p.get(pre + "interception offset Z"));
+            Limb l = armOf(s);
+            Vec3 shoulder = ch.pivot(l.upper);
             tr.update(ctx, p.list(pre + "target"), p.flag(pre + "use prediction"), p.get(pre + "prediction rate"),
-                      offset, p.get(pre + "trajectory offset"));
+                      offset, p.get(pre + "trajectory offset"), &shoulder);
             if (!tr.valid)
                 continue;
             float delay = p.get(pre + "delay");
@@ -200,26 +227,44 @@ public:
             float blend = p.get(pre + "blend");
             float ramp = blend > 0 ? clamp01(tt / blend) : 1.0f;
             float t = smoothstep(tt / speedToSeconds(p.get(pre + "speed")));
-            Limb l = armOf(s);
 
-            // Ease the commanded wrist position towards the target; "slowdown" softens the end.
+            // Ease the commanded wrist position towards the target; "slowdown" softens the end. It
+            // swings round the shoulder and stays drawn in until it lines up, so the hand arrives
+            // from the near side rather than sweeping up into the object from below.
             Vec3 &cmd = mCommand[int(s)];
             if (!mHasCommand[int(s)]) {
                 cmd = ch.pivot(l.end);
                 mHasCommand[int(s)] = true;
             }
             float rate = lerp(3.0f, 14.0f, p.get(pre + "speed")) * (1.0f - 0.7f * p.get(pre + "slowdown"));
-            cmd += (tr.pos - cmd) * clamp01(rate * ctx.dt);
+            float step = clamp01(rate * ctx.dt);
+            Vec3 to = tr.pos - shoulder;
+            to -= to.NormalizedOr(Vec3::sZero()) * 0.16f; // fingers, not the wrist, on the target
+            Vec3 from = cmd - shoulder;
+            Vec3 toDir = to.NormalizedOr(Vec3::sAxisZ());
+            Vec3 dir = from.NormalizedOr(toDir);
+            dir = fromRotationVector(toRotationVector(Quat::sFromTo(dir, toDir)) * step) * dir;
+            float off = std::acos(std::clamp(dir.Dot(toDir), -1.0f, 1.0f));
+            float radius = std::max(0.15f, to.Length() - 0.12f * smoothstep(off / 0.6f));
+            float r = from.Length();
+            cmd = shoulder + dir * (r + (radius - r) * step);
             Vec3 out = ch.rotation(Part::UpperSpine) * Vec3(s == Side::Left ? 1.0f : -1.0f, -0.6f, -0.3f);
             float ext = lerp(0.6f, 0.99f, p.get(pre + "maximum arm extension"));
             TwoBoneResult ik = armTo(ch, s, cmd, out, ext);
 
-            Quat hand = Quat::sIdentity();
+            // Point the hand along the reach, so the fingers are what meet the target.
+            Quat forearm = ch.rotation(l.lower);
+            Quat hand = forearm.Conjugated() * Quat::sFromTo(forearm * -Vec3::sAxisY(), toDir) * forearm;
             if (p.flag(pre + "palm facing")) {
                 float o = (p.get(pre + "orientation") - 0.5f) * 2.0f;
-                hand = Quat::sRotation(Vec3::sAxisY(), (s == Side::Left ? 1.0f : -1.0f) * o * 0.8f);
+                hand = hand * Quat::sRotation(Vec3::sAxisY(), (s == Side::Left ? 1.0f : -1.0f) * o * 0.8f);
             }
-            float k = muscle(p.get(pre + "strength")) * ramp;
+            // An arm still driving at full strength into something it has met shoves the whole body
+            // away; let it go soft against whatever it is touching.
+            float &blocked = mBlocked[int(s)];
+            bool touching = ch.contact(l.end).touchingOther || ch.contact(l.lower).touchingOther;
+            blocked += ((touching ? 1.0f : 0.0f) - blocked) * clamp01((touching ? 20.0f : 4.0f) * ctx.dt);
+            float k = muscle(p.get(pre + "strength")) * ramp * (1.0f - 0.75f * blocked);
             m.drive(l.upper, mTween.at(l.upper, ik.upperLocal, t), k);
             m.drive(l.lower, mTween.at(l.lower, ik.lowerLocal, t), k * 0.9f);
             m.drive(l.end, mTween.at(l.end, hand, t), k * 0.4f);
@@ -268,6 +313,7 @@ private:
     Tracker mHead;
     Vec3 mCommand[2] = {Vec3::sZero(), Vec3::sZero()};
     bool mHasCommand[2] = {false, false};
+    float mBlocked[2] = {0.0f, 0.0f};
     Vec3 mLook = Vec3::sZero();
 };
 
