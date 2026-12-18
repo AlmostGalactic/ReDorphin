@@ -13,6 +13,12 @@ using namespace control;
 namespace {
 constexpr float kGravity = 9.81f;
 
+Quat limitDorsiflex(Quat ankle, float max)
+{
+    float a = 2.0f * std::asin(std::clamp(ankle.GetX(), -1.0f, 1.0f));
+    return a < -max ? (Quat::sRotation(Vec3::sAxisX(), -max - a) * ankle).Normalized() : ankle;
+}
+
 float legLength(const CharacterDef &def)
 {
     Limb l = legOf(Side::Left);
@@ -124,7 +130,7 @@ void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s
         m.drive(l.lower, ik.lowerLocal, legStiffness);
         // Standing on both feet the whole body pivots on the ankles; soft ankles let it sag into
         // a lean that never comes back.
-        m.drive(l.end, localFor(shank, foot), legStiffness * (stanceOnly < 0 ? 1.7f : 0.9f));
+        m.drive(l.end, limitDorsiflex(localFor(shank, foot), maxDorsiflex), legStiffness * (stanceOnly < 0 ? 1.7f : 0.9f));
     }
     for (Part p : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
         m.drive(p, Quat::sIdentity(), trunkStiffness);
@@ -213,7 +219,7 @@ public:
         Quat foot = ctrl.heading * Quat::sRotation(Vec3::sAxisX(), -0.15f * std::sin(kPi * tau));
         m.drive(l.upper, ik.upperLocal, 1.1f);
         m.drive(l.lower, ik.lowerLocal, 1.0f);
-        m.drive(l.end, localFor(shank, foot), 0.6f);
+        m.drive(l.end, limitDorsiflex(localFor(shank, foot), ctrl.maxDorsiflex), 0.6f);
 
         // Stance leg holds the pelvis up and the trunk leaning slightly against the fall.
         StandingController stance = ctrl;
@@ -328,6 +334,9 @@ public:
     StandingController ctrl;
 
     bool failed() const { return mFailed; }
+    // Seconds during which being bent over or low does not count as having fallen, such as while
+    // soaking up a landing.
+    float grace = 0.0f;
 
     void update(BehaviourContext &ctx, Muscles &m, float threshold, bool arms)
     {
@@ -336,8 +345,9 @@ public:
         SimCharacter &ch = ctx.ch;
         ctrl.updateHeading(ch, ctx.dt, false);
         StandState s = ctrl.measure(ch);
+        grace = std::max(0.0f, grace - ctx.dt);
         if (!mStepping) {
-            if (!s.upright || !s.anyFootDown()) {
+            if ((!s.upright && grace <= 0.0f) || !s.anyFootDown()) {
                 mFailed = true;
                 return;
             }
@@ -494,35 +504,41 @@ public:
             float forwardSpeed = ch.centreOfMassVelocity().Dot(ch.forward());
             if (!s.anyFootDown() || !s.upright || (mDive && forwardSpeed < 0.3f))
                 return;
+            mGround = s.ground;
             next(Phase::Crouch);
             [[fallthrough]];
         }
         case Phase::Crouch: {
-            StandState s = mCtrl.measure(ch);
-            float crouchTime = lerp(0.15f, 0.55f, timing);
-            mCtrl.pelvisHeight = lerp(1.0f, mDive ? 0.2f : 0.05f, smoothstep(mT / crouchTime));
-            mCtrl.comOffset = Vec3::sZero();
-            mCtrl.pitchOffset = 0.5f;
-            mCtrl.legStiffness = 0.9f;
-            mCtrl.drive(ch, m, s, -1, mDive ? 0.35f : 0.15f);
-            armsBack(m, smoothstep(mT / crouchTime));
-            if (mT >= crouchTime)
+            mCtrl.updateHeading(ch, ctx.dt, true);
+            float crouchTime = lerp(0.3f, 0.6f, timing);
+            float depth = smoothstep(mT / crouchTime);
+            crouch(ch, m, depth);
+            armsBack(m, depth);
+            // Go once the weight is over the feet: pushing off with it behind them throws the
+            // body backwards.
+            if (mT >= crouchTime && (mOverFeet || mT > crouchTime + 0.3f))
                 next(Phase::Launch);
             break;
         }
         case Phase::Launch: {
             float k = 1.0f + strength;
+            // Hips first, then knees and ankles once the trunk is up: straightening everything at
+            // once pushes the feet back along the ground and sends the body over forwards.
+            if (mKneeAt < 0 && (trunkTilt(ch) < 0.3f || mT > 0.15f))
+                mKneeAt = mT;
+            float kneeAt = mKneeAt < 0 ? 1e9f : mKneeAt;
+            float toe = 0.6f * smoothstep((mT - kneeAt - 0.03f) / 0.1f);
             for (Side side : {Side::Left, Side::Right}) {
                 Limb l = legOf(side);
-                m.drive(l.upper, Quat::sRotation(Vec3::sAxisX(), mDive ? 0.15f : -0.1f), k);
-                m.drive(l.lower, Quat::sIdentity(), k);
-                m.drive(l.end, Quat::sRotation(Vec3::sAxisX(), 0.6f), k);
+                m.drive(l.upper, Quat::sRotation(Vec3::sAxisX(), mDive ? 0.15f : 0.0f), k);
+                m.drive(l.lower, Quat::sRotation(Vec3::sAxisX(), mKnee * (1.0f - smoothstep((mT - kneeAt) / 0.08f))), k);
+                m.drive(l.end, Quat::sRotation(Vec3::sAxisX(), toe + mAnkle * (1.0f - smoothstep(mT / 0.1f))), k);
             }
             float lean = mDive ? 0.25f : 0.0f;
             for (Part sp : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
                 m.drive(sp, Quat::sRotation(Vec3::sAxisX(), lean), 1.0f);
             armsForward(m, mDive ? -2.7f : -2.2f, 0.9f);
-            if (mT > 0.2f || control::airborne(ch))
+            if (mT > 0.3f || control::airborne(ch))
                 next(Phase::Flight);
             break;
         }
@@ -537,13 +553,7 @@ public:
                 for (Part sp : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
                     m.drive(sp, Quat::sRotation(Vec3::sAxisX(), -0.1f), 0.7f);
             } else {
-                float tuck = smoothstep(mT / 0.15f) * (1.0f - smoothstep((mT - 0.25f) / 0.2f));
-                for (Side side : {Side::Left, Side::Right}) {
-                    Limb l = legOf(side);
-                    m.drive(l.upper, Quat::sRotation(Vec3::sAxisX(), -0.25f - 0.6f * tuck), 0.8f);
-                    m.drive(l.lower, Quat::sRotation(Vec3::sAxisX(), 0.3f + 0.8f * tuck), 0.8f);
-                    m.drive(l.end, Quat::sIdentity(), 0.6f);
-                }
+                legsToLanding(ch, m);
                 for (Part sp : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
                     m.drive(sp, Quat::sIdentity(), 0.7f);
                 armsForward(m, -0.6f, 0.5f);
@@ -571,8 +581,68 @@ private:
     {
         mPhase = p;
         mT = 0;
-        if (p == Phase::Land)
+        if (p == Phase::Land) {
             mLanding.ctrl = mCtrl;
+            mLanding.grace = 0.5f;
+            mLanding.ctrl.maxDorsiflex = 0.55f;
+        }
+    }
+
+    // Knees and hips bent, shins tilted forward over flat feet, trunk leaning so the weight stays
+    // over the middle of the feet. The ankles keep it there: tilting the shins further forward
+    // carries everything above them forward.
+    void crouch(SimCharacter &ch, Muscles &m, float depth)
+    {
+        Vec3 fwd = mCtrl.heading * Vec3::sAxisZ();
+        Vec3 soles = (soleCentre(ch, Side::Left) + soleCentre(ch, Side::Right)) * 0.5f;
+        Vec3 com = ch.centreOfMass(), vel = ch.centreOfMassVelocity();
+        float omega = std::sqrt(kGravity / std::max(0.3f, com.GetY() - soles.GetY()));
+        float ahead = horizontal(com + vel / omega - soles).Dot(fwd);
+        mOverFeet = std::fabs(ahead) < 0.03f && std::fabs(vel.Dot(fwd)) < 0.15f;
+
+        float knee = 1.2f * depth;
+        float ankle = 0.45f * depth + std::clamp(-ahead * 3.0f, -0.2f, 0.2f);
+        float lean = 0.7f * depth;
+        mAnkle = -ankle;
+        mKnee = knee;
+        for (Side side : {Side::Left, Side::Right}) {
+            Limb l = legOf(side);
+            m.drive(l.upper, Quat::sRotation(Vec3::sAxisX(), -(lean - ankle + knee)), 1.0f);
+            m.drive(l.lower, Quat::sRotation(Vec3::sAxisX(), knee), 1.0f);
+            m.drive(l.end, Quat::sRotation(Vec3::sAxisX(), -ankle), 1.2f);
+        }
+        for (Part p : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
+            m.drive(p, Quat::sIdentity(), 0.9f);
+        m.drive(Part::Neck, Quat::sIdentity(), 0.5f);
+        m.drive(Part::Head, Quat::sIdentity(), 0.4f);
+    }
+
+    // In the air, keeps the feet tucked up on the way up and then reaches them down to where the
+    // centre of mass will come down, whichever way the body has turned.
+    void legsToLanding(SimCharacter &ch, Muscles &m)
+    {
+        const CharacterDef &def = ch.def();
+        Vec3 com = ch.centreOfMass(), vel = ch.centreOfMassVelocity();
+        float drop = std::max(0.0f, com.GetY() - (mGround + 0.85f));
+        float vy = vel.GetY();
+        float tLand = (vy + std::sqrt(vy * vy + 2.0f * kGravity * drop)) / kGravity;
+        Vec3 land = horizontal(com + vel * tLand) + mCtrl.heading * Vec3(0, 0, 0.05f);
+        float reach = lerp(0.7f, 0.93f, smoothstep(-vy / 1.5f));
+        Quat pelvisRot = ch.rotation(Part::Pelvis);
+        Vec3 fwd = mCtrl.heading * Vec3::sAxisZ();
+        for (Side side : {Side::Left, Side::Right}) {
+            Limb l = legOf(side);
+            Vec3 hip = ch.pivot(l.upper);
+            Vec3 under = land + horizontal(mCtrl.heading * (def.part(l.upper).pivot - def.part(Part::Pelvis).pivot));
+            Vec3 ankle = Vec3(under.GetX(), mGround + 0.09f, under.GetZ());
+            Vec3 dir = (ankle - hip).NormalizedOr(-Vec3::sAxisY());
+            ankle = hip + dir * (legLength(def) * reach);
+            TwoBoneResult ik = solveTwoBone(def, l, pelvisRot, hip, ankle, fwd, 0.99f);
+            Quat shank = pelvisRot * ik.upperLocal * ik.lowerLocal;
+            m.drive(l.upper, ik.upperLocal, 0.9f);
+            m.drive(l.lower, ik.lowerLocal, 0.9f);
+            m.drive(l.end, localFor(shank, mCtrl.heading), 0.6f);
+        }
     }
 
     void armsBack(Muscles &m, float t)
@@ -598,6 +668,11 @@ private:
     bool mDive;
     Phase mPhase = Phase::Waiting;
     float mT = 0.0f;
+    bool mOverFeet = false;
+    float mAnkle = 0.0f;
+    float mKnee = 0.0f;
+    float mKneeAt = -1.0f;
+    float mGround = 0.0f;
     StandingController mCtrl;
     Balancer mLanding;
 };

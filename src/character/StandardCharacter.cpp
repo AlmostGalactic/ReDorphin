@@ -160,7 +160,7 @@ CharacterDef build()
     // Ankle: twist about the lateral axis (+ = plantar flexion), Y = toe in/out, Z = inversion.
     set(Part::LeftFoot, "LeftAnkleJoint", Part::LeftLowerLeg, Vec3(0.10f, 0.09f, 0), 1.1f,
         {box(Vec3(0, -0.055f, 0.06f), Vec3(0.045f, 0.035f, 0.125f))},
-        joint(left, down, {-0.35f, 0.75f, -0.25f, 0.25f, -0.30f, 0.30f}, 220, 3));
+        joint(left, down, {-0.55f, 0.75f, -0.25f, 0.25f, -0.30f, 0.30f}, 220, 3));
 
     const struct {
         Part l, r;

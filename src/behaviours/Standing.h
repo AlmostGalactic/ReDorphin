@@ -34,6 +34,7 @@ public:
     float feedback = 1.0f;
     Vec3 extraMassPos = Vec3::sZero(); // carried props, folded into the centre of mass
     float extraMass = 0.0f;
+    float maxDorsiflex = 0.35f; // ankle; more only when soaking up a landing
 
     StandState measure(const SimCharacter &ch) const;
 
