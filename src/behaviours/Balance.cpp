@@ -168,7 +168,8 @@ namespace {
 
 void balanceArms(SimCharacter &ch, Muscles &m, const StandingController &ctrl, const StandState &s, float strength)
 {
-    // Arms go out against the direction of imbalance, like someone on a narrow beam.
+    // Arms go out against the direction of imbalance, like someone on a narrow beam. Only held, so
+    // anything else using the arms wins.
     Quat inv = ctrl.heading.Conjugated();
     Vec3 e = inv * s.error;
     float lateral = std::clamp(e.GetX() * 6.0f, -1.0f, 1.0f);
@@ -180,10 +181,10 @@ void balanceArms(SimCharacter &ch, Muscles &m, const StandingController &ctrl, c
         Quat shoulder = Quat::sRotation(Vec3::sAxisZ(), out) * Quat::sRotation(Vec3::sAxisX(), 0.5f * fore);
         if (!left)
             shoulder = mirrorQuat(shoulder);
-        m.drive(l.upper, shoulder, strength);
-        m.drive(l.lower, Quat::sRotation(-Vec3::sAxisX(), 0.3f), strength * 0.7f);
-        m.drive(l.shoulderOrHip, Quat::sIdentity(), strength * 0.6f);
-        m.drive(l.end, Quat::sIdentity(), strength * 0.3f);
+        m.hold(l.upper, shoulder, strength);
+        m.hold(l.lower, Quat::sRotation(-Vec3::sAxisX(), 0.3f), strength * 0.7f);
+        m.hold(l.shoulderOrHip, Quat::sIdentity(), strength * 0.6f);
+        m.hold(l.end, Quat::sIdentity(), strength * 0.3f);
     }
     (void)ch;
 }
@@ -265,6 +266,7 @@ public:
             arms.zxOffset = -0.6f;
             arms.elbowBend = 1.0f;
             arms.elbowAmp = 0.6f;
+            arms.assist = true;
             arms.drive(m, mTime, armsStrength, clamp01(mTime / 0.2f));
         } else {
             balanceArms(ch, m, ctrl, s, muscle(armsStrength) * 0.6f);
@@ -409,7 +411,7 @@ public:
                 if (arms)
                     balanceArms(ch, m, ctrl, s, 0.35f);
                 else
-                    m.drivePose(relaxedStandingPose(), armsMask(), 0.3f);
+                    m.holdPose(relaxedStandingPose(), armsMask(), 0.3f);
                 return;
             }
         }

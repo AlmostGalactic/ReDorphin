@@ -14,6 +14,7 @@ struct WindmillArms {
     float yxOffset = 0.1f;
     float zxOffset = 0.0f;
     float elbowBend = 0.0f; // held bend the elbow swings around
+    bool assist = false;    // only hold the arms, giving way to anything driving them
 
     void drive(Muscles &m, float time, float strength, float blend);
 };

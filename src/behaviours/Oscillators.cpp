@@ -25,10 +25,16 @@ void WindmillArms::drive(Muscles &m, float time, float strength, float blend)
             shoulder = mirrorQuat(shoulder);
         Limb l = armOf(s);
         float k = muscle(strength);
-        m.drive(l.upper, slerp(Quat::sIdentity(), shoulder, blend), k);
-        m.drive(l.lower, slerp(Quat::sIdentity(), fore, blend), k * 0.8f);
-        m.drive(l.shoulderOrHip, Quat::sRotation(Vec3::sAxisZ(), left ? 0.15f : -0.15f), k * 0.6f);
-        m.drive(l.end, Quat::sIdentity(), k * 0.3f);
+        auto write = [&](Part p, Quat q, float stiffness) {
+            if (assist)
+                m.hold(p, q, stiffness);
+            else
+                m.drive(p, q, stiffness);
+        };
+        write(l.upper, slerp(Quat::sIdentity(), shoulder, blend), k);
+        write(l.lower, slerp(Quat::sIdentity(), fore, blend), k * 0.8f);
+        write(l.shoulderOrHip, Quat::sRotation(Vec3::sAxisZ(), left ? 0.15f : -0.15f), k * 0.6f);
+        write(l.end, Quat::sIdentity(), k * 0.3f);
     }
 }
 
