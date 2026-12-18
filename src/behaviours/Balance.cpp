@@ -384,7 +384,18 @@ public:
     // soaking up a landing.
     float grace = 0.0f;
 
+    // As the reflexes become sure of a hard hit, balancing gives the body over to them instead of
+    // carrying on with steps that can no longer save it.
     void update(BehaviourContext &ctx, Muscles &m, float threshold, bool arms)
+    {
+        std::array<JointDrive, kNumParts> below = ctx.ch.drives();
+        control(ctx, m, threshold, arms);
+        if (ctx.reflexes)
+            m.blendOver(below, kAllParts, 1.0f - smoothstep((ctx.reflexes->impact() - 0.3f) / 0.4f));
+    }
+
+private:
+    void control(BehaviourContext &ctx, Muscles &m, float threshold, bool arms)
     {
         if (mFailed) {
             giveWay(ctx, m);
@@ -428,6 +439,7 @@ public:
         }
     }
 
+public:
     Stepper stepper;
 
 private:

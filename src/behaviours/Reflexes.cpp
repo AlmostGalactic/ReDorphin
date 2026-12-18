@@ -157,7 +157,9 @@ float Reflexes::predictImpact(const SimCharacter &ch, PhysicsWorld &world, const
             float tti = (k + std::max(0.0f, (hit - a).Length() - kRadius) / len) * kStep;
             Vec3 vHit = seg / kStep;
             float speed = std::max(0.0f, -vHit.Dot(normal));
-            float threat = kImpactWeight[i] * clamp01(speed / 2.2f) * (1.0f - smoothstep(tti / kHorizon));
+            // Bumps from close to the surface, like settling on the ground, do no harm.
+            float drop = smoothstep(((s.pos[i] - hit).Dot(normal) - 0.25f) / 0.35f);
+            float threat = kImpactWeight[i] * drop * clamp01((speed - 0.8f) / 1.8f) * (1.0f - smoothstep(tti / kHorizon));
             if (threat > best) {
                 best = threat;
                 float follow = mHaveImpact ? 0.25f : 1.0f;
