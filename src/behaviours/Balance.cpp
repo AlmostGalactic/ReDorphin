@@ -691,7 +691,7 @@ public:
             StandState s = mLanding.measure(ch);
             if (s.anyFootDown())
                 mLanding.drive(ch, m, s);
-            m.blendOver(below, kAllParts, 1.0f - smoothstep((mT - 0.25f) / 0.4f));
+            m.blendOver(below, kAllParts, 1.0f - smoothstep((mT - 0.6f) / 0.4f));
             break;
         }
         }
