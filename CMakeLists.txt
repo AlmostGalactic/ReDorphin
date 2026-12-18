@@ -109,6 +109,7 @@ if(REDORPHIN_BUILD_APP)
         src/app/Camera.cpp
         src/app/Editor.cpp
         src/app/FileDialog.cpp
+        src/app/RigSetup.cpp
         src/app/Theme.cpp
         src/app/render/CharacterMesh.cpp
         src/app/render/RigModel.cpp

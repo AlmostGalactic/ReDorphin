@@ -293,6 +293,34 @@ void characterProperties(Editor &ed, int index)
     track(ed);
     help("How hard a sudden jolt makes the character flinch. It fades when jolted again and again.");
     materialCombo(ed, "Material", c.material);
+
+    ImGui::SeparatorText("Body");
+    if (c.rig.empty())
+        ImGui::TextUnformatted("Standard character");
+    else
+        ImGui::TextUnformatted(characterDefFor(c.rig)->name.c_str());
+    help(c.rig);
+    if (ImGui::Button("Choose...")) {
+        ed.rigCharacter = index;
+        ed.rigRequest = Editor::RigRequest::Choose;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("New...")) {
+        ed.rigCharacter = index;
+        ed.rigRequest = Editor::RigRequest::New;
+    }
+    if (!c.rig.empty()) {
+        ImGui::SameLine();
+        if (ImGui::Button("Edit...")) {
+            ed.rigCharacter = index;
+            ed.rigRequest = Editor::RigRequest::Edit;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Standard")) {
+            c.rig.clear();
+            ed.commit();
+        }
+    }
     ImGui::SeparatorText("Starting pose");
     if (ImGui::Button("Capture at playhead")) {
         if (const FrameState *f = ed.frameState(ed.frame); f && index < int(f->characters.size())) {

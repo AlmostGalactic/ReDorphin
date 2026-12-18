@@ -2,6 +2,7 @@
 
 #include "Editor.h"
 #include "FileDialog.h"
+#include "RigSetup.h"
 #include "panels/Panels.h"
 #include "render/Renderer.h"
 #include "render/SceneDraw.h"
@@ -50,6 +51,7 @@ private:
     ViewportPanel mViewport;
     TimelinePanel mTimeline;
     FileDialog mDialog;
+    RigSetup mRigSetup;
     enum class DialogUse { None, Open, SaveAs, ExportBvh, ExportImages } mDialogUse = DialogUse::None;
     bool mLayoutBuilt = false;
     bool mResetLayout = false;

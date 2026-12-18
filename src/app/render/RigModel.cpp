@@ -242,7 +242,7 @@ std::array<std::vector<ShapeDef>, kNumParts> fitShapes(const Rig &rig, const Mes
                 Vec3 d = p - s.a;
                 dist.push_back((d - u * d.Dot(u) - mean).Length());
             }
-            float r = limit(0.9f * percentile(dist, 0.5f));
+            float r = limit(0.9f * percentile(dist, 0.8f));
             if (mean.Length() > r)
                 mean = mean.Normalized() * r;
             s.a += mean;

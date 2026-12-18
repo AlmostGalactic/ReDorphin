@@ -262,6 +262,10 @@ void App::menuBar()
         if (ImGui::MenuItem("Delete", "Del"))
             mEditor.deleteSelection();
         ImGui::Separator();
+        if (ImGui::MenuItem("New custom character...")) {
+            mEditor.rigCharacter = mEditor.activeCharacter();
+            mEditor.rigRequest = Editor::RigRequest::New;
+        }
         if (ImGui::MenuItem("Add character"))
             mEditor.addCharacter();
         ImGui::EndMenu();
@@ -456,6 +460,7 @@ void App::frame()
     drawOutliner(mEditor);
     drawLibrary(mEditor);
     dialogs();
+    mRigSetup.draw(mEditor);
 
     ImGui::Render();
     int w, h;

@@ -40,6 +40,11 @@ public:
 
     std::string status;
 
+    // Asked for in the properties panel and handled by the custom character window.
+    enum class RigRequest { None, New, Edit, Choose };
+    RigRequest rigRequest = RigRequest::None;
+    int rigCharacter = -1;
+
     // Call while a value is being dragged: re-simulates but does not create an undo step.
     void changed();
     // Call once an edit is finished: records an undo step and re-simulates.

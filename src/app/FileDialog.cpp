@@ -3,11 +3,33 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 
 namespace fs = std::filesystem;
 
 namespace rd {
+
+namespace {
+
+// `list` holds one extension or several separated by ';'.
+bool hasExtension(const fs::path &p, const std::string &list)
+{
+    std::string ext = p.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    size_t start = 0;
+    while (start <= list.size()) {
+        size_t end = list.find(';', start);
+        if (end == std::string::npos)
+            end = list.size();
+        if (list.compare(start, end - start, ext) == 0)
+            return true;
+        start = end + 1;
+    }
+    return false;
+}
+
+} // namespace
 
 void FileDialog::open(Mode mode, std::string title, std::string extension, fs::path start)
 {
@@ -42,7 +64,7 @@ void FileDialog::refresh()
         if (name.empty() || name[0] == '.')
             continue;
         bool dir = e.is_directory(ec);
-        if (dir || (mMode != Mode::Folder && (mExtension.empty() || e.path().extension() == mExtension)))
+        if (dir || (mMode != Mode::Folder && (mExtension.empty() || hasExtension(e.path(), mExtension))))
             mEntries.push_back(e);
     }
     std::sort(mEntries.begin(), mEntries.end(), [](const fs::directory_entry &a, const fs::directory_entry &b) {
@@ -126,8 +148,8 @@ bool FileDialog::draw()
             const char *verb = mMode == Mode::Open ? "Open" : "Save";
             if ((ImGui::Button(verb) || enter) && mName[0]) {
                 fs::path p = mDir / mName;
-                if (!mExtension.empty() && p.extension() != mExtension)
-                    p += mExtension;
+                if (!mExtension.empty() && !hasExtension(p, mExtension))
+                    p += mExtension.substr(0, mExtension.find(';'));
                 std::error_code ec;
                 if (mMode == Mode::Open && !fs::exists(p, ec)) {
                     mError = "No such file";
