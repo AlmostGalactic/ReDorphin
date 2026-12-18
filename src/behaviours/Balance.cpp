@@ -76,8 +76,11 @@ StandState StandingController::measure(const SimCharacter &ch) const
 
     Vec3 fwd = heading * Vec3::sAxisZ();
     Vec3 left = heading * Vec3::sAxisX();
-    s.target = horizontal(s.support) + comOffset * 0.15f + fwd * (pitchOffset * 0.15f) + horizontal(sway);
-    if (s.bothFeetDown())
+    Vec3 base = horizontal(s.support);
+    if (freeLeg >= 0)
+        base += (horizontal(soles[1 - freeLeg]) - base) * freeShift;
+    s.target = base + comOffset * 0.15f + fwd * (pitchOffset * 0.15f) + horizontal(sway);
+    if (s.bothFeetDown() && freeLeg < 0)
         s.target += left * (0.045f * weight);
     s.error = s.capture - s.target;
     s.imbalance = s.error.Length();
@@ -97,15 +100,20 @@ StandState StandingController::measure(const SimCharacter &ch) const
 void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s, int stanceOnly, float lean)
 {
     const CharacterDef &def = ch.def();
+    // A leg left free is someone else's to drive.
+    auto carries = [&](Side side) {
+        return stanceOnly >= 0 ? int(side) == stanceOnly : !(int(side) == freeLeg && freeShift >= 1.0f);
+    };
     // The pelvis drops on the side of the leg not carrying the weight.
     float roll = stanceOnly < 0 ? 0.1f * weight : 0.0f;
     Quat rp = (heading * Quat::sRotation(Vec3::sAxisZ(), roll) * Quat::sRotation(Vec3::sAxisX(), lean) *
                Quat::sRotation(Vec3(std::cos(stoopYaw), 0, -std::sin(stoopYaw)), stoop)).Normalized();
     // On one leg, solve against a pelvis between where it is and where it should be. Solving
     // against the ideal pelvis alone swings the planted leg by the whole trunk error and kicks
-    // the foot off the ground instead of righting the trunk.
+    // the foot off the ground instead of righting the trunk. Standing on one leg by choice, there
+    // is time to right it properly.
     if (stanceOnly >= 0)
-        rp = slerp(ch.rotation(Part::Pelvis), rp, 0.4f).Normalized();
+        rp = slerp(ch.rotation(Part::Pelvis), rp, freeLeg >= 0 ? 0.75f : 0.4f).Normalized();
     Vec3 pelvisNow = ch.pivot(Part::Pelvis);
 
     Vec3 shift = -s.error * (0.9f * feedback);
@@ -116,7 +124,7 @@ void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s
     float ankles = 0;
     int n = 0;
     for (Side side : {Side::Left, Side::Right}) {
-        if (stanceOnly >= 0 && int(side) != stanceOnly)
+        if (!carries(side))
             continue;
         ankles += ch.pivot(legOf(side).end).GetY();
         ++n;
@@ -131,7 +139,7 @@ void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s
     // straight, and two of those throw the body into the air.
     float reach = legLength(def);
     for (Side side : {Side::Left, Side::Right}) {
-        if (!reachLimit || (stanceOnly >= 0 && int(side) != stanceOnly))
+        if (!reachLimit || !carries(side))
             continue;
         Vec3 hip = desired + rp * (def.part(legOf(side).upper).pivot - pelvis.pivot);
         Vec3 ankle = ch.pivot(legOf(side).end);
@@ -150,7 +158,7 @@ void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s
     }
 
     for (Side side : {Side::Left, Side::Right}) {
-        if (stanceOnly >= 0 && int(side) != stanceOnly)
+        if (!carries(side))
             continue;
         Limb l = legOf(side);
         Vec3 hip = desired + rp * (def.part(l.upper).pivot - pelvis.pivot);
@@ -234,6 +242,7 @@ public:
     bool failed = false;
     int steps = 0;
 
+    // `foot` picks the foot to step with; -1 leaves it to the step planner.
     void begin(SimCharacter &ch, StandingController &ctrl, const StandState &s)
     {
         done = failed = false;
@@ -453,9 +462,39 @@ private:
             mStoop += (g.stoop - mStoop) * rate;
             mSquat += (g.squat - mSquat) * rate;
             mStoopYaw = g.stoopYaw;
+            mWanted = g.freeLeg;
+        }
+        // A leg asked for: the weight eases over onto the other foot. Given back: it is put down
+        // where it came from and the weight eases back onto both.
+        if (mWanted >= 0 && !mStepping) {
+            if (mHeldLeg != mWanted) {
+                mHeldLeg = mWanted;
+                mShift = 0.0f;
+                mOnOneLeg = false;
+            }
+            mShift = std::min(1.0f, mShift + ctx.dt / 0.4f);
+            mReturn = -1.0f;
+        } else if (mHeldLeg >= 0) {
+            if (mOnOneLeg && !mStepping) {
+                if (mReturn < 0) {
+                    mReturn = 0.0f;
+                    mReturnFrom = ch.pivot(legOf(Side(mHeldLeg)).end);
+                }
+                mReturn += ctx.dt;
+                if ((mReturn > 0.25f && ch.footOnGround(Side(mHeldLeg))) || mReturn > 0.6f)
+                    mOnOneLeg = false;
+            } else {
+                mOnOneLeg = false;
+                mShift = std::max(0.0f, mShift - ctx.dt / 0.4f);
+                if (mShift <= 0.0f || mStepping)
+                    mHeldLeg = -1;
+            }
         }
         ctrl.stoop = mStepping ? 0.0f : mStoop;
         ctrl.stoopYaw = mStoopYaw;
+        ctrl.freeLeg = mStepping ? -1 : mHeldLeg;
+        // Fully over only once balanced on the other foot; until then the free leg still carries.
+        ctrl.freeShift = mOnOneLeg ? 1.0f : std::min(smoothstep(mShift), 0.99f);
         StandState s = ctrl.measure(ch);
         grace = std::max(0.0f, grace - ctx.dt);
         // A moment with both feet off the ground, a hop or a scuffed step, is not a fall.
@@ -465,7 +504,9 @@ private:
                 mFailed = true;
                 return;
             }
-            if (threshold < 0.999f && s.outside > threshold) {
+            // On one leg by choice, a step would take the leg that is busy; only when really going.
+            float limit = ctrl.freeLeg >= 0 ? std::max(threshold, 0.3f) : threshold;
+            if (threshold < 0.999f && s.outside > limit) {
                 stepper.threshold = threshold;
                 stepper.begin(ch, ctrl, s);
                 mStepping = true;
@@ -474,7 +515,17 @@ private:
                 // Straighten up slowly after a stumble rather than springing back to full height.
                 float height = ctrl.pelvisHeight;
                 ctrl.pelvisHeight = std::min({height, lerp(0.7f, 1.0f, smoothstep(mSinceStep / 1.5f)), 1.0f - mSquat});
+                // Once the weight is over the other foot, stand on that one alone.
+                bool asked = mWanted >= 0 && mWanted == mHeldLeg;
+                if (asked && !mOnOneLeg) {
+                    mLiftedFrom = soleCentre(ch, Side(mHeldLeg));
+                    mOnOneLeg = ctrl.freeShift >= 0.99f && s.imbalance < 0.04f;
+                }
+                if (ctx.reflexes && asked && mOnOneLeg)
+                    ctx.reflexes->setFreeLeg(mHeldLeg);
                 ctrl.drive(ch, m, s);
+                if (mOnOneLeg && !asked)
+                    putDown(ch, m);
                 ctrl.pelvisHeight = height;
                 if (arms)
                     balanceArms(ctx, m, ctrl, s, 0.35f);
@@ -512,6 +563,30 @@ private:
     float mStoop = 0.0f;
     float mSquat = 0.0f;
     float mStoopYaw = 0.0f;
+    // The free leg: the one asked for this step, the one held off the ground (until put back),
+    // how far the weight is over the other foot, 0..1, and the seconds spent putting it down.
+    int mWanted = -1;
+    int mHeldLeg = -1;
+    float mShift = 0.0f;
+    bool mOnOneLeg = false;
+    float mReturn = -1.0f;
+    Vec3 mReturnFrom = Vec3::sZero();
+    Vec3 mLiftedFrom = Vec3::sZero();
+
+    void putDown(SimCharacter &ch, Muscles &m)
+    {
+        Side side = Side(mHeldLeg);
+        Limb l = legOf(side);
+        float t = smoothstep(mReturn / 0.35f);
+        Vec3 to = mLiftedFrom + ctrl.heading * ankleAboveSole(ch.def());
+        float far = clamp01(horizontal(to - mReturnFrom).Length() / 0.15f);
+        Vec3 ankle = mReturnFrom + (to - mReturnFrom) * t + Vec3(0, 0.08f * far * std::sin(kPi * t), 0);
+        TwoBoneResult ik = legTo(ch, side, ankle, ctrl.heading * Vec3::sAxisZ(), 0.99f);
+        Quat shank = ch.rotation(Part::Pelvis) * ik.upperLocal * ik.lowerLocal;
+        m.drive(l.upper, ik.upperLocal, 0.9f);
+        m.drive(l.lower, ik.lowerLocal, 0.9f);
+        m.drive(l.end, limitDorsiflex(localFor(shank, ctrl.heading), ctrl.maxDorsiflex), 0.5f);
+    }
 };
 
 class Balance : public Behaviour {

@@ -18,6 +18,9 @@ struct ReflexGoals {
     float stoop = 0.0f;
     float stoopYaw = 0.0f;
     float squat = 0.0f;
+    // A leg wanted for something other than standing, 0 = left, 1 = right: the weight goes onto
+    // the other one.
+    int freeLeg = -1;
 };
 
 // The always-on layer under every behaviour. It senses the body with a short neural delay and
@@ -44,6 +47,9 @@ public:
     // The flinch at a sudden jolt, 0..1. Behaviours holding the arms give them over to it.
     float startle() const { return mStartle; }
     const ReflexGoals &goals() const { return mActive; }
+    // The leg the weight has been taken off, once whatever is balancing has done so; -1 if none.
+    int freeLeg() const { return mFreeLeg; }
+    void setFreeLeg(int leg) { mFreeLeg = leg; }
     float startleGain = 0.5f;
 
     // The small restless movement of someone standing at ease, for a behaviour holding the body
@@ -84,6 +90,7 @@ private:
     std::deque<Sensed> mHistory;
     ReflexGoals mGoals;
     ReflexGoals mActive;
+    int mFreeLeg = -1;
 
     float mThreat = 0;
     float mImpact = 0;

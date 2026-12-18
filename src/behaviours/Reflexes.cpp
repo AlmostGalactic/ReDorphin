@@ -63,6 +63,7 @@ void Reflexes::reset(uint32_t seed)
     mHaveImpact = false;
     mTimeToImpact = 1e9f;
     mGoals = mActive = ReflexGoals{};
+    mFreeLeg = -1;
 }
 
 Reflexes::Idle Reflexes::idle() const
@@ -87,6 +88,8 @@ void Reflexes::ask(const ReflexGoals &g)
         mGoals.stoopYaw = g.stoopYaw;
     }
     mGoals.squat = std::max(mGoals.squat, g.squat);
+    if (g.freeLeg >= 0)
+        mGoals.freeLeg = g.freeLeg;
 }
 
 Reflexes::Sensed Reflexes::sense(const SimCharacter &ch) const
@@ -200,6 +203,8 @@ void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, bool en
     mTime += dt;
     mActive = mGoals;
     mGoals = ReflexGoals{};
+    if (mActive.freeLeg < 0)
+        mFreeLeg = -1;
     mHistory.push_back(sense(ch));
     while (mHistory.size() > 2 && mHistory[1].time <= mTime - mLatency)
         mHistory.pop_front();

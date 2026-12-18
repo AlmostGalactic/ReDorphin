@@ -419,19 +419,41 @@ public:
         const ParamValues &p = ctx.p;
         SimCharacter &ch = ctx.ch;
         m.holdPose(mTween.start(), armsMask() | spineMask(), p.get("Arms and torso stiffness"));
+        // With one leg reaching, the weight goes onto the other before it lifts.
+        bool wanted[2];
+        for (Side s : {Side::Left, Side::Right}) {
+            std::string pre = s == Side::Left ? "Left leg " : "Right leg ";
+            wanted[int(s)] = !p.list(pre + "target").empty() && ctx.time >= p.get(pre + "delay");
+        }
+        int lone = wanted[0] != wanted[1] ? (wanted[0] ? 0 : 1) : -1;
+        // Fading out at the end, the leg is given back to be put down.
+        bool ending = ctx.duration > 0.0f && ctx.time >= ctx.duration;
+        if (lone >= 0 && ctx.reflexes && !ending) {
+            ReflexGoals g;
+            g.freeLeg = lone;
+            ctx.reflexes->ask(g);
+            // Nothing balancing takes the weight off it within a second: go anyway.
+            mWaited += ctx.dt;
+            if (ctx.reflexes->freeLeg() == lone || mWaited > 1.0f)
+                mFree = true;
+        } else if (!ending) {
+            mFree = true;
+        }
         for (Side s : {Side::Left, Side::Right}) {
             std::string pre = s == Side::Left ? "Left leg " : "Right leg ";
             Tracker &tr = mLegs[int(s)];
             Vec3 offset(p.get(pre + "interception offset X"), p.get(pre + "interception offset Y"),
                         p.get(pre + "interception offset Z"));
+            Limb l = legOf(s);
+            Vec3 hip = ch.pivot(l.upper);
             tr.update(ctx, p.list(pre + "target"), p.flag(pre + "use prediction"), p.get(pre + "prediction rate"),
-                      offset, p.get(pre + "trajectory offset"));
-            if (!tr.valid || ctx.time < p.get(pre + "delay"))
+                      offset, p.get(pre + "trajectory offset"), &hip);
+            if (!tr.valid || !mFree || ctx.time < p.get(pre + "delay") || (ending && lone == int(s)))
                 continue;
-            float tt = ctx.time - p.get(pre + "delay");
+            mFreeFor[int(s)] += ctx.dt;
+            float tt = mFreeFor[int(s)];
             float blend = p.get(pre + "blend");
             float ramp = blend > 0 ? clamp01(tt / blend) : 1.0f;
-            Limb l = legOf(s);
             Vec3 &cmd = mCommand[int(s)];
             if (!mHasCommand[int(s)]) {
                 cmd = ch.pivot(l.end);
@@ -441,7 +463,11 @@ public:
             cmd += (tr.pos - cmd) * clamp01(rate * ctx.dt);
             float ext = lerp(0.6f, 0.99f, p.get(pre + "maximum leg extension"));
             TwoBoneResult ik = legTo(ch, s, cmd, ch.rotation(Part::Pelvis) * Vec3(0, 0, 1), ext);
-            float k = muscle(p.get(pre + "strength")) * ramp;
+            // Soft against whatever it has met, as the hands are, rather than shoving the body off.
+            float &blocked = mBlocked[int(s)];
+            bool touching = ch.contact(l.end).touchingOther || ch.contact(l.lower).touchingOther;
+            blocked += ((touching ? 1.0f : 0.0f) - blocked) * clamp01((touching ? 20.0f : 4.0f) * ctx.dt);
+            float k = muscle(p.get(pre + "strength")) * ramp * (1.0f - 0.75f * blocked);
             float t = smoothstep(tt / speedToSeconds(p.get(pre + "speed")));
             m.drive(l.upper, mTween.at(l.upper, ik.upperLocal, t), k);
             m.drive(l.lower, mTween.at(l.lower, ik.lowerLocal, t), k);
@@ -454,6 +480,10 @@ private:
     Tracker mLegs[2];
     Vec3 mCommand[2] = {Vec3::sZero(), Vec3::sZero()};
     bool mHasCommand[2] = {false, false};
+    float mBlocked[2] = {0.0f, 0.0f};
+    bool mFree = false;
+    float mWaited = 0.0f;
+    float mFreeFor[2] = {0.0f, 0.0f};
 };
 
 std::vector<ParamDef> armPoseParams(float speed, float strength, float legTorso, float noise)

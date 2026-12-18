@@ -50,6 +50,9 @@ public:
     // feet.
     float stoop = 0.0f;
     float stoopYaw = 0.0f;
+    // A leg left free, 0 = left, 1 = right: the weight is held over the other foot.
+    int freeLeg = -1;
+    float freeShift = 0.0f; // how far the weight has been moved over, 0..1
 
     StandState measure(const SimCharacter &ch) const;
 
