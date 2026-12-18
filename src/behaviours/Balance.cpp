@@ -220,7 +220,6 @@ public:
         SimCharacter &ch = ctx.ch;
         mTime += ctx.dt;
         mPhase += ctx.dt;
-        ctrl.updateHeading(ch, ctx.dt, squarely);
         StandState s = ctrl.measure(ch);
         if (!s.upright) {
             failed = true;
@@ -387,7 +386,7 @@ public:
             return;
         }
         SimCharacter &ch = ctx.ch;
-        ctrl.updateHeading(ch, ctx.dt, false);
+        ctrl.updateHeading(ch, ctx.dt, mStepping && stepper.squarely);
         StandState s = ctrl.measure(ch);
         grace = std::max(0.0f, grace - ctx.dt);
         // A moment with both feet off the ground, a hop or a scuffed step, is not a fall.
@@ -546,7 +545,6 @@ public:
         // Reels from any knock, rather than standing its ground until it is about to fall; once
         // it has calmed down it can be knocked into another stagger.
         {
-            mBal.ctrl.updateHeading(ch, ctx.dt, false);
             StandState s = mBal.ctrl.measure(ch);
             float speed = horizontal(s.comVel).Length();
             mCalm = speed < 0.1f ? mCalm + ctx.dt : 0.0f;
