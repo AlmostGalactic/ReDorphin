@@ -28,6 +28,9 @@ constexpr float kDampingTime = 0.05f;
 constexpr float kActivationTime = 0.03f;
 constexpr float kDeactivationTime = 0.06f;
 constexpr float kTargetTime = 0.04f;
+// Resting tissue at the default muscle tone (0.08) resists about a quarter of the weight a joint carries
+// per radian, so a slack limb sags most of the way under gravity rather than holding its shape.
+constexpr float kTissuePerTone = 3.0f;
 constexpr Axis kRotAxes[3] = {Axis::RotationX, Axis::RotationY, Axis::RotationZ};
 
 JPH::Ref<JPH::ShapeSettings> shapeSettings(const ShapeDef &s)
@@ -149,7 +152,9 @@ SimCharacter::SimCharacter(PhysicsWorld &world, const CharacterDef &def, uint16_
             Vec3 com = Vec3(bi.GetCenterOfMassPosition(mBodies[j]));
             float r = (com - def.parts[i].pivot).Length();
             mDistalInertia[i] += def.parts[j].mass * (r * r + 0.01f);
+            mCarried[i] += def.parts[j].mass * 9.81f * r;
         }
+        mSwung[i] = mDistalInertia[i];
     }
     for (Part p : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
         mDistalInertia[idx(p)] = 0.0f;
@@ -275,6 +280,13 @@ void SimCharacter::resetDrives()
         d = JointDrive{};
 }
 
+void SimCharacter::setTissue(const Pose &rest, float tone)
+{
+    mRest = rest;
+    for (int i = 0; i < kNumParts; ++i)
+        mTissue[i] = kTissuePerTone * tone * mCarried[i];
+}
+
 void SimCharacter::applyDrives(float strengthScale, float dt)
 {
     if (!mAppliedSet) {
@@ -300,37 +312,45 @@ void SimCharacter::applyDrives(float strengthScale, float dt)
         d.target = a.target;
         // Stiffness above 1 is allowed for explosive actions such as jumps.
         float s = std::clamp(d.stiffness * strengthScale, 0.0f, 2.0f);
-        if (s > 0.002f) {
-            // Explicit stiffness rather than Jolt's frequency mode: a frequency spring scales with
-            // the effective inertia across the joint, which the light body dominates, so an ankle
-            // would be as weak as a foot is light.
-            float stiffness = j.maxTorque * j.springiness * kStiffnessPerTorque * std::min(s, 1.5f);
-            // Muscle damps in proportion to what it moves, so a weakly held limb settles instead of
-            // ringing on its spring.
+        float active = s > 0.002f ? j.maxTorque * j.springiness * kStiffnessPerTorque * std::min(s, 1.5f) : 0.0f;
+        // Explicit stiffness rather than Jolt's frequency mode: a frequency spring scales with the
+        // effective inertia across the joint, which the light body dominates, so an ankle would be
+        // as weak as a foot is light. The muscle and the tissue pull as one spring, towards a point
+        // between what each wants.
+        float tissue = mPassive[i] ? 0.0f : mTissue[i];
+        float stiffness = active + tissue;
+        if (stiffness > 0.0f) {
             float dampingScale = std::clamp(d.damping, 0.05f, 3.0f);
-            // What a behaviour asks for scales the stiffness-bound part; the floor stays a
-            // fraction of critical, or a tense body would move as if through syrup.
-            float damping = std::max(stiffness * kDampingTime * dampingScale,
-                                     2.0f * mDampingRatio * std::min(dampingScale, 1.0f) *
-                                         std::sqrt(stiffness * mDistalInertia[i]));
+            // Muscle damps in proportion to what it moves, so a weakly held limb settles instead of
+            // ringing on its spring. What a behaviour asks for scales the stiffness-bound part;
+            // the floor stays a fraction of critical, or a tense body would move as if through syrup.
+            // Arms, neck and head are damped as a fraction of critical, as real limbs are, so they
+            // overshoot and follow through instead of stopping dead like a servo; the legs keep the
+            // heavier damping that balancing relies on.
+            float ratio = 2.0f * mDampingRatio * std::min(dampingScale, 1.0f) * std::sqrt(active * mDistalInertia[i]);
+            bool limb = !mLeg[i] && mDistalInertia[i] > 0.0f;
+            float damping = (limb ? std::max(ratio, active * kDampingTime * 0.25f * dampingScale)
+                                  : std::max(active * kDampingTime * dampingScale, ratio)) +
+                            2.0f * 0.5f * std::sqrt(tissue * mSwung[i]);
             // Room for that damping, which a weak muscle's force limit would otherwise clip into a
-            // judder.
-            float floor = mDistalInertia[i] > 0.0f ? 0.5f : 0.0f;
-            float torque = j.maxTorque * std::min(2.0f, std::max(s * 1.25f, floor));
-            for (Axis a : kRotAxes) {
-                JPH::MotorSettings &m = c->GetMotorSettings(a);
+            // judder; tissue is not limited the way muscle is.
+            float floor = mDistalInertia[i] > 0.0f && active > 0.0f ? 0.5f : 0.0f;
+            float torque = j.maxTorque * std::min(2.0f, std::max(s * 1.25f, floor)) + tissue * kPi;
+            Quat target = active > 0.0f ? slerp(mRest.local[i], d.target, active / stiffness) : mRest.local[i];
+            for (Axis ax : kRotAxes) {
+                JPH::MotorSettings &m = c->GetMotorSettings(ax);
                 m.mSpringSettings.mMode = JPH::ESpringMode::StiffnessAndDamping;
                 m.mSpringSettings.mStiffness = stiffness;
                 m.mSpringSettings.mDamping = damping;
                 m.SetTorqueLimit(torque);
-                c->SetMotorState(a, JPH::EMotorState::Position);
+                c->SetMotorState(ax, JPH::EMotorState::Position);
             }
-            c->SetTargetOrientationBS(d.target);
+            c->SetTargetOrientationBS(target.Normalized());
         } else {
             float resist = mPassive[i] ? 0.0f : j.passiveDamping * std::max(d.damping, 0.0f);
-            for (Axis a : kRotAxes) {
-                c->GetMotorSettings(a).SetTorqueLimit(resist);
-                c->SetMotorState(a, resist > 0 ? JPH::EMotorState::Velocity : JPH::EMotorState::Off);
+            for (Axis ax : kRotAxes) {
+                c->GetMotorSettings(ax).SetTorqueLimit(resist);
+                c->SetMotorState(ax, resist > 0 ? JPH::EMotorState::Velocity : JPH::EMotorState::Off);
             }
             c->SetTargetAngularVelocityCS(Vec3::sZero());
         }

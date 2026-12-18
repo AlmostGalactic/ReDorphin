@@ -26,6 +26,9 @@ struct ArmGoal {
     float reach = 0.97f;
     float clavicleLift = 0.0f;
     float wristFlex = 0.0f;
+    // For poses where the forearms cross: the arm that ends on top (0 left, 1 right) follows the
+    // other a beat later and comes in over it, rather than both meeting in the middle.
+    int over = -1;
 };
 
 Vec3 mirrorX(Vec3 v)
@@ -48,7 +51,7 @@ public:
     {
         const ParamValues &p = ctx.p;
         SimCharacter &ch = ctx.ch;
-        float t = smoothstep(ctx.time / speedToSeconds(p.get("Speed", 0.6f)));
+        float u = ctx.time / speedToSeconds(p.get("Speed", 0.6f));
         float k = muscle(p.get("Strength", 0.5f));
         float noise = p.get("Noise level") * 0.35f;
         Quat frameRot = ch.rotation(mGoal.frame);
@@ -56,7 +59,12 @@ public:
         for (Side s : {Side::Left, Side::Right}) {
             Limb l = armOf(s);
             bool left = s == Side::Left;
-            Vec3 wrist = attached(ch, mGoal.frame, left ? mGoal.leftWrist : mGoal.rightWrist);
+            bool over = mGoal.over == (left ? 0 : 1);
+            float t = mGoal.over < 0 ? smoothstep(u) : over ? smoothstep((u - 0.3f) / 0.9f) : smoothstep(u / 0.85f);
+            Vec3 goal = left ? mGoal.leftWrist : mGoal.rightWrist;
+            if (over)
+                goal += Vec3(0, 0, 0.14f * (1.0f - t));
+            Vec3 wrist = attached(ch, mGoal.frame, goal);
             Vec3 pole = frameRot * (left ? mGoal.leftPole : mirrorX(mGoal.leftPole));
             TwoBoneResult ik = armTo(ch, s, wrist, pole, mGoal.reach);
 
@@ -89,8 +97,9 @@ public:
 
 ArmGoal crossedOnChest()
 {
-    return {Part::UpperSpine, Vec3(-0.11f, 1.33f, 0.16f), Vec3(0.11f, 1.38f, 0.20f), Vec3(1, -0.7f, -0.2f), 0.95f,
-            0.0f, 0.2f};
+    // The wrists rest on the far arm, the right forearm lying in front of the left.
+    return {Part::UpperSpine, Vec3(-0.12f, 1.31f, 0.15f), Vec3(0.12f, 1.35f, 0.24f), Vec3(1, -0.7f, -0.2f), 0.95f,
+            0.0f, 0.7f, 1};
 }
 ArmGoal raisedAboveHead()
 {

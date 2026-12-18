@@ -74,6 +74,7 @@ private:
         float footing = 0;          // share of the feet on the ground
         float tilt = 0;
         float support = 0;
+        float lying = 0;            // the trunk is down on something rather than held up by the feet
         int contacts = 0;
     };
 
@@ -84,7 +85,6 @@ private:
     void driveArms(SimCharacter &ch, float tone);
     void driveTrunkAndLegs(SimCharacter &ch, float tone);
     void driveStartle(SimCharacter &ch, float tone);
-    void measureBody(const SimCharacter &ch);
     void relax(SimCharacter &ch, const Sensed &s, float tone, float dt);
     float surprise(const Sensed &s, float dt);
 
@@ -105,11 +105,8 @@ private:
     bool mHaveLast = false;
     float mHandLoad[2] = {0, 0};
     float mRest = 0;
-    // Per joint, from the body: where its passive tissue comes to rest, and how stiff a spring
-    // just holds up what hangs from it.
-    const CharacterDef *mBodyOf = nullptr;
-    Quat mEquilibrium[kNumParts];
-    float mHold[kNumParts] = {};
+    Pose mLoose; // how the joints hang when the muscles let them go
+    float mLet = 0;
     bool mHaveImpact = false;
     Vec3 mImpactPoint = Vec3::sZero();
     Vec3 mImpactNormal = Vec3::sAxisY();
@@ -121,6 +118,11 @@ private:
     float mCurlGain = 1.0f;
     float mSpread = 0.2f;
     float mArmLag = 0.1f;
+    // Each limb's own share of the alarm, reaching it at its own speed and strength: left arm,
+    // right arm, left leg, right leg.
+    float mLimbAlarm[4] = {0, 0, 0, 0};
+    float mLimbRise[4] = {0.05f, 0.05f, 0.05f, 0.05f};
+    float mLimbGain[4] = {1, 1, 1, 1};
     int mLeadArm = 0;
     SmoothNoise mNoise[4];
     SmoothNoise mIdle[5];

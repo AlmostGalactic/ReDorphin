@@ -29,6 +29,8 @@ Pose localPose(const CharacterDef &def, const WorldPose &world);
 // Character-relative poses used as behaviour building blocks.
 Pose restPose();
 Pose relaxedStandingPose();
+// Where each joint settles with its muscles slack; a non-zero seed varies the angles side to side.
+Pose restingPose(uint32_t seed = 0);
 
 Pose blendPoses(const Pose &a, const Pose &b, float t);
 

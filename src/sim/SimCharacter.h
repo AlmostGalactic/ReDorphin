@@ -65,6 +65,10 @@ public:
     // Muscles take a moment to tense and to let go, so what is applied trails what was asked for.
     void applyDrives(float strengthScale, float dt);
     void setDampingRatio(float r) { mDampingRatio = r; }
+    // The body's own tissue: each joint is pulled gently towards `rest`, as stiff as `tone` of the
+    // weight it carries, whatever its muscles are doing.
+    void setTissue(const Pose &rest, float tone);
+    const Pose &restPose() const { return mRest; }
 
     void addImpulse(Part p, Vec3 impulse);
     void addImpulseAt(Part p, Vec3 impulse, Vec3 worldPoint);
@@ -98,6 +102,10 @@ private:
     std::array<bool, kNumParts> mPassive{};
     std::array<bool, kNumParts> mStiffnessEnabled;
     std::array<float, kNumParts> mDistalInertia{};
+    std::array<float, kNumParts> mSwung{};   // inertia of everything beyond each joint
+    std::array<float, kNumParts> mCarried{}; // N m of weight hanging from each joint, held out level
+    std::array<float, kNumParts> mTissue{};  // N m per radian
+    Pose mRest;
     std::array<JointDrive, kNumParts> mApplied;
     bool mAppliedSet = false;
     float mDampingRatio = 0.4f;

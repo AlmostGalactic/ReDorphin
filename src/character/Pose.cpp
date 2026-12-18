@@ -1,6 +1,7 @@
 #include "character/Pose.h"
 
 #include "character/StandardCharacter.h"
+#include "core/MathUtil.h"
 
 #include <cmath>
 
@@ -54,6 +55,71 @@ Pose relaxedStandingPose()
     set(Part::RightForearm, -X, 0.25f);
     set(Part::LeftUpperArm, X, -0.05f);
     set(Part::RightUpperArm, X, -0.05f);
+    return p;
+}
+
+// Where each joint comes to rest with its muscles slack: the resting (loose-packed) positions of
+// clinical anatomy. Hip 30 degrees flexed, 30 abducted and turned out a little; knee 25 flexed;
+// ankle 10 pointed; shoulder 55 abducted and 30 forward; elbow 70 flexed; spine and neck midway.
+// `vary` scales the angles so the two sides of a body never settle as mirror images.
+namespace {
+
+Quat restingJoint(Part p, float vary)
+{
+    const Vec3 X = Vec3::sAxisX(), Y = Vec3::sAxisY(), Z = Vec3::sAxisZ();
+    auto deg = [&](float d) { return d * kPi / 180.0f * vary; };
+    float side = 1.0f;
+    switch (p) {
+    case Part::RightUpperLeg:
+    case Part::RightLowerLeg:
+    case Part::RightFoot:
+    case Part::RightUpperArm:
+    case Part::RightForearm:
+    case Part::RightHand:
+        side = -1.0f;
+        break;
+    default:
+        break;
+    }
+    switch (p) {
+    case Part::LeftUpperLeg:
+    case Part::RightUpperLeg:
+        return Quat::sRotation(Z, side * deg(30)) * Quat::sRotation(X, -deg(30)) * Quat::sRotation(Y, side * deg(20));
+    case Part::LeftLowerLeg:
+    case Part::RightLowerLeg:
+        return Quat::sRotation(X, deg(25));
+    case Part::LeftFoot:
+    case Part::RightFoot:
+        return Quat::sRotation(X, deg(10));
+    case Part::LeftUpperArm:
+    case Part::RightUpperArm:
+        return Quat::sRotation(Y, -side * deg(30)) * Quat::sRotation(Z, side * deg(55));
+    case Part::LeftForearm:
+    case Part::RightForearm:
+        return Quat::sRotation(-X, deg(70));
+    case Part::LeftHand:
+    case Part::RightHand:
+        return Quat::sRotation(X, -deg(10));
+    case Part::LowerSpine:
+    case Part::MiddleSpine:
+    case Part::UpperSpine:
+        return Quat::sRotation(X, deg(4));
+    case Part::Neck:
+    case Part::Head:
+        return Quat::sRotation(X, deg(8));
+    default:
+        return Quat::sIdentity();
+    }
+}
+
+} // namespace
+
+Pose restingPose(uint32_t seed)
+{
+    Rng r(uint64_t(seed) * 0xD1B54A32D192ED03ull + 7);
+    Pose p;
+    for (int i = 0; i < kNumParts; ++i)
+        p.local[i] = restingJoint(Part(i), seed ? 0.7f + 0.6f * r.uniform() : 1.0f);
     return p;
 }
 
