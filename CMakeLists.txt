@@ -62,6 +62,12 @@ endif()
 add_executable(redorphin-cli src/cli/main.cpp)
 target_link_libraries(redorphin-cli PRIVATE redorphin_core)
 
+# Double-click ReDorphin.exe in the checkout to update, build and open the editor.
+add_executable(redorphin-launcher src/launcher/main.cpp)
+target_compile_definitions(redorphin-launcher PRIVATE REDORPHIN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+add_custom_command(TARGET redorphin-launcher POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:redorphin-launcher> ${CMAKE_CURRENT_SOURCE_DIR}/ReDorphin$<TARGET_FILE_SUFFIX:redorphin-launcher>)
+
 if(REDORPHIN_BUILD_APP)
     set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
     set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)

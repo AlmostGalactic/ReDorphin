@@ -36,6 +36,10 @@ cmake --build build --config Release
 On Windows with Visual Studio the executables end up in `build/Release/`. On Linux, GLFW
 needs the usual X11/Wayland development packages (see `.github/workflows/build.yml`).
 
+After the first build, `ReDorphin.exe` (`ReDorphin` on Linux) sits in the checkout. Starting it
+pulls any new commits, rebuilds what changed and opens the editor; pass `--no-update` to skip the
+pull. It leaves the checkout alone if you have local changes.
+
 To build only the simulation library and command-line tool, add `-DREDORPHIN_BUILD_APP=OFF`.
 
 ## Using the editor

@@ -6,3 +6,5 @@ out/
 *.user
 redorphin-layout.ini
 imgui.ini
+/ReDorphin
+/ReDorphin.exe
