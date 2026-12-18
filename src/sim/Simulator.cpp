@@ -112,6 +112,13 @@ void Simulator::reset(const Scene &scene)
         mChars.push_back(std::move(ch));
     }
     mModes.assign(mChars.size(), SimMode::Full);
+    mReflexes.assign(mChars.size(), Reflexes{});
+    for (size_t i = 0; i < mReflexes.size(); ++i) {
+        uint32_t seed = uint32_t(i) * 2654435761u;
+        for (char ch : scene.characters[i].name)
+            seed = seed * 31u + uint8_t(ch);
+        mReflexes[i].reset(seed);
+    }
 
     JPH::BodyInterface &bi = mWorld->bodies();
     for (size_t i = 0; i < scene.props.size(); ++i) {
@@ -191,7 +198,6 @@ void Simulator::stepFrame()
 void Simulator::driveCharacters(float dt, float frameTime, std::vector<DebugShape> &debug)
 {
     const float fps = float(mScene.settings.frameRate);
-    static const Pose relaxed = relaxedStandingPose();
 
     std::vector<int> order;
     for (auto &[i, run] : mRunning)
@@ -206,12 +212,7 @@ void Simulator::driveCharacters(float dt, float frameTime, std::vector<DebugShap
         bool full = mModes[c] == SimMode::Full;
         if (full) {
             ch.resetDrives();
-            float tone = mScene.characters[c].muscleTone;
-            for (int i = 1; i < kNumParts; ++i) {
-                JointDrive &d = ch.drives()[i];
-                d.target = relaxed.local[i];
-                d.stiffness = tone;
-            }
+            mReflexes[c].update(ch, *mWorld, mScene.characters[c].muscleTone, dt);
         }
         for (int i : order) {
             const EventDef &e = mScene.events[i];

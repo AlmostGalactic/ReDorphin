@@ -41,6 +41,7 @@ add_library(redorphin_core STATIC
     src/behaviours/Behaviour.cpp
     src/behaviours/BehaviourLibrary.cpp
     src/behaviours/Motor.cpp
+    src/behaviours/Reflexes.cpp
     src/behaviours/Stiffness.cpp
     src/behaviours/ArmPoses.cpp
     src/behaviours/Oscillators.cpp

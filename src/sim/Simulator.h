@@ -1,6 +1,7 @@
 #pragma once
 
 #include "behaviours/Behaviour.h"
+#include "behaviours/Reflexes.h"
 #include "sim/Scene.h"
 
 #include <Jolt/Physics/Constraints/Constraint.h>
@@ -84,6 +85,7 @@ private:
     std::vector<std::unique_ptr<SimCharacter>> mChars;
     std::vector<JPH::BodyID> mProps;
     std::vector<SimMode> mModes;
+    std::vector<Reflexes> mReflexes;
     std::map<int, Running> mRunning;
     std::vector<FrameState> mFrames;
     int mFrame = 0;

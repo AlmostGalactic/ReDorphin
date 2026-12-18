@@ -86,6 +86,9 @@ public:
     const ContactState &contact(uint16_t owner, uint8_t part) const;
     void reserveOwner(uint16_t owner);
 
+    // First surface along the segment, ignoring the bodies of `ignoreOwner`.
+    bool castSegment(Vec3 from, Vec3 to, uint16_t ignoreOwner, Vec3 &point, Vec3 &normal) const;
+
 private:
     std::unique_ptr<JPH::TempAllocatorImpl> mTemp;
     std::unique_ptr<JPH::JobSystemThreadPool> mJobs;

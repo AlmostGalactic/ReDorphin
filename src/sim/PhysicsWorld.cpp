@@ -4,6 +4,10 @@
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
+#include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
@@ -254,6 +258,31 @@ const ContactState &PhysicsWorld::contact(uint16_t owner, uint8_t part) const
 void PhysicsWorld::reserveOwner(uint16_t owner)
 {
     mContacts->reserve(owner);
+}
+
+bool PhysicsWorld::castSegment(Vec3 from, Vec3 to, uint16_t ignoreOwner, Vec3 &point, Vec3 &normal) const
+{
+    class SkipOwner final : public JPH::BodyFilter {
+    public:
+        explicit SkipOwner(uint16_t o) : mOwner(o) {}
+        bool ShouldCollideLocked(const JPH::Body &b) const override
+        {
+            return BodyTag::unpack(b.GetUserData()).owner != mOwner;
+        }
+
+    private:
+        uint16_t mOwner;
+    };
+    JPH::RRayCast ray{JPH::RVec3(from), to - from};
+    JPH::RayCastResult hit;
+    SkipOwner filter(ignoreOwner);
+    if (!mSystem->GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, filter))
+        return false;
+    point = Vec3(ray.GetPointOnRay(hit.mFraction));
+    JPH::BodyLockRead lock(mSystem->GetBodyLockInterface(), hit.mBodyID);
+    normal = lock.Succeeded() ? lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, JPH::RVec3(point))
+                              : Vec3::sAxisY();
+    return true;
 }
 
 } // namespace rd

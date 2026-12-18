@@ -1,0 +1,254 @@
+#include "behaviours/Reflexes.h"
+
+#include "behaviours/Motor.h"
+
+#include <cmath>
+
+namespace rd {
+
+using namespace control;
+
+namespace {
+
+constexpr Part kSensed[3] = {Part::Head, Part::UpperSpine, Part::Pelvis};
+// How much a predicted hit of each sensed part matters; landing on the backside is less alarming.
+constexpr float kImpactWeight[3] = {1.0f, 1.0f, 0.7f};
+
+float approach(float current, float target, float riseTime, float fallTime, float dt)
+{
+    float tau = target > current ? riseTime : fallTime;
+    return current + (target - current) * (1.0f - std::exp(-dt / tau));
+}
+
+Quat lookRotation(Vec3 forward, Vec3 up)
+{
+    Vec3 x = up.Cross(forward).NormalizedOr(Vec3::sAxisX());
+    Vec3 y = forward.Cross(x);
+    return Mat44(Vec4(x, 0), Vec4(y, 0), Vec4(forward, 0), Vec4(0, 0, 0, 1)).GetQuaternion().Normalized();
+}
+
+void set(SimCharacter &ch, Part p, Quat target, float stiffness, float damping)
+{
+    JointDrive &d = ch.drives()[idx(p)];
+    d.target = target.Normalized();
+    d.stiffness = stiffness;
+    d.damping = damping;
+    d.level = 0;
+}
+
+} // namespace
+
+void Reflexes::reset(uint32_t seed)
+{
+    Rng r(uint64_t(seed) * 0x9E3779B97F4A7C15ull + 1);
+    mLatency = 0.085f + 0.04f * r.uniform();
+    mCurlGain = 0.8f + 0.4f * r.uniform();
+    mSpread = 0.12f + 0.12f * r.uniform();
+    mArmLag = 0.05f + 0.15f * r.uniform();
+    mLeadArm = r.uniform() < 0.5f ? 0 : 1;
+    for (int i = 0; i < 4; ++i)
+        mNoise[i].seed(r.next());
+    mTime = 0;
+    mHistory.clear();
+    mThreat = mImpact = mUnsupported = 0;
+    mHandLoad[0] = mHandLoad[1] = 0;
+    mHaveImpact = false;
+    mTimeToImpact = 1e9f;
+}
+
+Reflexes::Sensed Reflexes::sense(const SimCharacter &ch) const
+{
+    Sensed s;
+    s.time = mTime;
+    for (int i = 0; i < 3; ++i) {
+        s.pos[i] = ch.centreOfMass(kSensed[i]);
+        s.vel[i] = ch.velocity(kSensed[i]);
+    }
+    s.trunkSpin = ch.angularVelocity(Part::UpperSpine);
+    s.comVel = ch.centreOfMassVelocity();
+    float feet = (ch.footOnGround(Side::Left) ? 0.5f : 0.0f) + (ch.footOnGround(Side::Right) ? 0.5f : 0.0f);
+    s.support = feet * smoothstep((0.9f - trunkTilt(ch)) / 0.5f);
+    s.contacts = ch.contactsWithEnvironment();
+    return s;
+}
+
+const Reflexes::Sensed &Reflexes::perceived() const
+{
+    for (auto it = mHistory.rbegin(); it != mHistory.rend(); ++it)
+        if (it->time <= mTime - mLatency)
+            return *it;
+    return mHistory.front();
+}
+
+float Reflexes::predictImpact(const SimCharacter &ch, PhysicsWorld &world, const Sensed &s)
+{
+    // Only an unsupported body accelerates under gravity; a standing or lying one goes where it
+    // is already moving.
+    float gScale = 1.0f - std::max(s.support, clamp01(float(s.contacts) / 3.0f));
+    Vec3 g = world.gravity() * gScale;
+    constexpr float kStep = 0.06f, kHorizon = 0.9f, kRadius = 0.1f;
+
+    float best = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (ch.contact(kSensed[i]).touchingEnvironment)
+            continue;
+        Vec3 p = s.pos[i], v = s.vel[i];
+        for (float t0 = 0; t0 < kHorizon; t0 += kStep) {
+            float t1 = t0 + kStep;
+            Vec3 a = p + v * t0 + g * (0.5f * t0 * t0);
+            Vec3 b = p + v * t1 + g * (0.5f * t1 * t1);
+            Vec3 seg = b - a;
+            float len = seg.Length();
+            if (len < 1e-5f)
+                break;
+            Vec3 dir = seg / len;
+            Vec3 hit, normal;
+            if (!world.castSegment(a, b + dir * kRadius, ch.owner(), hit, normal))
+                continue;
+            float tti = t0 + std::max(0.0f, (hit - a).Length() - kRadius) / len * kStep;
+            Vec3 vHit = v + g * tti;
+            float speed = std::max(0.0f, -vHit.Dot(normal));
+            float threat = kImpactWeight[i] * clamp01(speed / 2.2f) * (1.0f - smoothstep(tti / kHorizon));
+            if (threat > best) {
+                best = threat;
+                float follow = mHaveImpact ? 0.25f : 1.0f;
+                mImpactPoint = mImpactPoint + (hit - mImpactPoint) * follow;
+                mImpactNormal = (mImpactNormal + (normal - mImpactNormal) * follow).NormalizedOr(Vec3::sAxisY());
+                mApproach = vHit.NormalizedOr(-normal);
+                mTimeToImpact = tti;
+                mHaveImpact = true;
+            }
+            break;
+        }
+    }
+    return best;
+}
+
+void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, float dt)
+{
+    mTime += dt;
+    mHistory.push_back(sense(ch));
+    while (mHistory.size() > 2 && mHistory[1].time <= mTime - mLatency)
+        mHistory.pop_front();
+    const Sensed &s = perceived();
+    // Nothing is perceived until the first sample taken after a physics step comes through, as
+    // the one taken at reset has no contacts yet.
+    bool awake = s.time > dt * 1.5f;
+
+    mImpact = approach(mImpact, awake ? predictImpact(ch, world, s) : 0.0f, 0.04f, 0.3f, dt);
+
+    float spin = smoothstep((s.trunkSpin.Length() - 1.0f) / 4.0f);
+    float rush = smoothstep((s.comVel.Length() - 1.0f) / 3.0f) * (1.0f - s.support);
+    float raw = awake ? 1.0f - (1.0f - mImpact) * (1.0f - spin) * (1.0f - rush) : 0.0f;
+    mThreat = approach(mThreat, raw, 0.05f, 0.6f, dt);
+    mUnsupported = approach(mUnsupported, awake ? 1.0f - s.support : 0.0f, 0.08f, 0.2f, dt);
+    for (Side side : {Side::Left, Side::Right}) {
+        Limb l = armOf(side);
+        bool loaded = ch.contact(l.end).touchingEnvironment || ch.contact(l.lower).touchingEnvironment;
+        float &load = mHandLoad[side == Side::Left ? 0 : 1];
+        load = approach(load, loaded ? 1.0f : 0.0f, 0.03f, 0.3f, dt);
+    }
+
+    static const Pose relaxed = relaxedStandingPose();
+    float braced = tone + 0.25f * mThreat;
+    float damping = 1.0f + mThreat;
+    for (int i = 1; i < kNumParts; ++i)
+        set(ch, Part(i), relaxed.local[i], braced, damping);
+
+    driveTrunkAndLegs(ch, tone);
+    driveArms(ch, tone);
+    driveHead(ch, s, tone);
+}
+
+void Reflexes::driveHead(SimCharacter &ch, const Sensed &s, float tone)
+{
+    Quat chest = ch.rotation(Part::UpperSpine);
+    Vec3 chestFwd = horizontal(chest * Vec3::sAxisZ()).NormalizedOr(ch.forward());
+    Vec3 gaze = chestFwd;
+
+    Vec3 motion = horizontal(s.comVel);
+    float speed = motion.Length();
+    if (speed > 0.3f) {
+        Vec3 m = motion / speed;
+        float w = clamp01((speed - 0.3f) / 1.5f) * clamp01(m.Dot(chestFwd) + 0.3f);
+        gaze = (gaze * (1.0f - w) + m * w).NormalizedOr(chestFwd);
+    }
+    float pitch = 0;
+    if (mHaveImpact && mImpact > 0.01f) {
+        Vec3 toImpact = mImpactPoint - ch.centreOfMass(Part::Head);
+        Vec3 flat = horizontal(toImpact);
+        float w = mImpact * 0.7f * clamp01(flat.NormalizedOr(chestFwd).Dot(chestFwd) + 0.2f);
+        gaze = (gaze * (1.0f - w) + flat.NormalizedOr(gaze) * w).NormalizedOr(chestFwd);
+        pitch = w * std::atan2(toImpact.GetY(), std::max(flat.Length(), 0.05f));
+    }
+    pitch = std::clamp(pitch, -0.6f, 0.3f);
+    Vec3 forward = gaze * std::cos(pitch) + Vec3::sAxisY() * std::sin(pitch);
+
+    Vec3 rel = toRotationVector(chest.Conjugated() * lookRotation(forward, Vec3::sAxisY()));
+    float angle = rel.Length();
+    if (angle > 1.2f)
+        rel *= 1.2f / angle;
+    Quat half = fromRotationVector(rel * 0.5f);
+    float k = tone + 0.12f * s.support + 0.5f * mThreat;
+    set(ch, Part::Neck, half, k, 1.0f + mThreat);
+    set(ch, Part::Head, half, k, 1.0f + mThreat);
+}
+
+void Reflexes::driveArms(SimCharacter &ch, float tone)
+{
+    static const Pose relaxed = relaxedStandingPose();
+    Vec3 approachFlat = horizontal(mApproach).NormalizedOr(ch.forward());
+    Vec3 lateral = Vec3::sAxisY().Cross(approachFlat).Normalized();
+    Vec3 leftOfBody = (ch.pivot(Part::LeftUpperArm) - ch.pivot(Part::RightUpperArm)).NormalizedOr(lateral);
+    if (lateral.Dot(leftOfBody) < 0)
+        lateral = -lateral;
+
+    for (Side side : {Side::Left, Side::Right}) {
+        int si = side == Side::Left ? 0 : 1;
+        Limb l = armOf(side);
+        float sign = side == Side::Left ? 1.0f : -1.0f;
+        float urge = mHaveImpact ? mImpact - (si == mLeadArm ? 0.0f : mArmLag) : 0.0f;
+        float w = smoothstep(urge * 1.8f);
+        float give = 1.0f - 0.65f * mHandLoad[si];
+        float k = (tone + 0.25f * mThreat + (0.2f + 0.7f * mImpact) * w) * give;
+        float damping = 1.0f + mThreat;
+        if (w <= 0.0f)
+            continue;
+
+        Vec3 shoulder = ch.pivot(l.upper);
+        Vec3 wobble = Vec3(mNoise[si * 2].sample(mTime * 1.3f), mNoise[si * 2 + 1].sample(mTime * 1.3f),
+                           mNoise[3 - si].sample(mTime * 1.1f + 5.0f)) *
+                      (0.07f * mThreat);
+        Vec3 target = mImpactPoint + mImpactNormal * 0.05f + lateral * (sign * mSpread) + wobble;
+        Vec3 reach = target - shoulder;
+        if (reach.Length() > 0.62f)
+            target = shoulder + reach.Normalized() * 0.62f;
+        Vec3 pole = -approachFlat + Vec3(0, 0.3f, 0) + lateral * (sign * 0.8f);
+        TwoBoneResult ik = armTo(ch, side, target, pole, 0.97f);
+        set(ch, l.upper, slerp(relaxed.local[idx(l.upper)], ik.upperLocal, w), k, damping);
+        set(ch, l.lower, slerp(relaxed.local[idx(l.lower)], ik.lowerLocal, w), k * 0.9f, damping);
+        set(ch, l.shoulderOrHip, Quat::sIdentity(), k * 0.5f, damping);
+    }
+}
+
+void Reflexes::driveTrunkAndLegs(SimCharacter &ch, float tone)
+{
+    static const Pose relaxed = relaxedStandingPose();
+    float curl = mThreat * (0.35f + 0.65f * mUnsupported) * mCurlGain;
+    float spineK = tone + 0.35f * mThreat;
+    for (Part p : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
+        set(ch, p, Quat::sRotation(Vec3::sAxisX(), 0.2f * curl), spineK, 1.0f + mThreat);
+
+    float tuck = mThreat * mUnsupported;
+    float legK = tone + 0.3f * mThreat;
+    for (Side side : {Side::Left, Side::Right}) {
+        Limb l = legOf(side);
+        float t = tuck * (1.0f + 0.25f * mNoise[side == Side::Left ? 0 : 1].sample(mTime * 0.7f + 11.0f));
+        set(ch, l.upper, relaxed.local[idx(l.upper)] * Quat::sRotation(Vec3::sAxisX(), -0.75f * t), legK,
+            1.0f + mThreat);
+        set(ch, l.lower, relaxed.local[idx(l.lower)] * Quat::sRotation(Vec3::sAxisX(), 1.2f * t), legK,
+            1.0f + mThreat);
+    }
+}
+
+} // namespace rd
