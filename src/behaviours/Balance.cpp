@@ -174,6 +174,7 @@ public:
     float threshold = 0.15f;
     bool predictGround = true;
     float groundHeight = 0.0f;
+    float settleSpeed = 1.0f; // keep stepping until the body is slower than this
 
     bool done = false;
     bool failed = false;
@@ -250,7 +251,7 @@ public:
         ++steps;
         StandState after = ctrl.measure(ch);
         // Caught once the capture point is back between the feet, even in a staggered stance.
-        if (after.outside < 0.08f && horizontal(after.comVel).Length() < 1.0f) {
+        if (after.outside < 0.08f && horizontal(after.comVel).Length() < settleSpeed) {
             done = true;
             return;
         }
@@ -338,6 +339,15 @@ public:
     StandingController ctrl;
 
     bool failed() const { return mFailed; }
+
+    void startStepping(SimCharacter &ch, const StandState &s)
+    {
+        if (mStepping)
+            return;
+        stepper.begin(ch, ctrl, s);
+        mStepping = true;
+    }
+
     // Seconds during which being bent over or low does not count as having fallen, such as while
     // soaking up a landing.
     float grace = 0.0f;
@@ -457,6 +467,9 @@ public:
         st.armsStrength = p.get("Arms strength");
         st.predictGround = p.flag("Predict ground height");
         st.groundHeight = p.get("Ground height");
+        // A stagger carries on with the momentum of the knock instead of stopping as soon as the
+        // feet are back under the body.
+        st.settleSpeed = 0.35f;
         if (!mStarted) {
             mBal.ctrl.updateHeading(ch, ctx.dt, false);
             StandState s = mBal.ctrl.measure(ch);
@@ -464,11 +477,27 @@ public:
                 return;
             mStarted = true;
         }
+        // Reels from any knock, rather than standing its ground until it is about to fall; once
+        // it has calmed down it can be knocked into another stagger.
+        {
+            mBal.ctrl.updateHeading(ch, ctx.dt, false);
+            StandState s = mBal.ctrl.measure(ch);
+            float speed = horizontal(s.comVel).Length();
+            mCalm = speed < 0.1f ? mCalm + ctx.dt : 0.0f;
+            if (mCalm > 0.5f)
+                mKnocked = false;
+            if (!mKnocked && s.upright && s.anyFootDown() && speed > 0.2f) {
+                mBal.startStepping(ch, s);
+                mKnocked = true;
+            }
+        }
         mBal.update(ctx, m, 0.12f, true);
     }
 
 private:
     bool mStarted = false;
+    bool mKnocked = false;
+    float mCalm = 0.0f;
     Balancer mBal;
 };
 
