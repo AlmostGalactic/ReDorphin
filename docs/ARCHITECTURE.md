@@ -12,7 +12,7 @@ src/
   io/          scene files and BVH export
   cli/         redorphin-cli
   app/         the editor (GLFW + Dear ImGui + OpenGL 3.3)
-    render/    renderer, meshes, scene drawing
+    render/    renderer, meshes, scene drawing, binding a custom character's model to its body
     panels/    viewport, timeline, properties, scene outliner, library
 ```
 
@@ -25,7 +25,10 @@ src/
   constraints with swing and twist limits. Each joint has a motor that drives the joint
   towards a target rotation with a stiffness and damping, limited to the joint's maximum
   torque. Proportions and masses follow published anthropometric data
-  (`character/StandardCharacter`).
+  (`character/StandardCharacter`). A custom character (`character/Rig`) is the same skeleton
+  fitted to an imported model: its joints are placed on the model, its bones keep the standard
+  rest directions with the model's lengths, and its colliders and masses follow the model. Each
+  scene character names its rig file, or none for the standard body.
 - **Events** (`sim/Events`) are timeline entries: behaviours, forces, active poses,
   constraints, severing and simulation modes. Each has a start and end frame and a track.
 - **The simulator** (`sim/Simulator`) steps the scene one frame at a time: it starts and stops
