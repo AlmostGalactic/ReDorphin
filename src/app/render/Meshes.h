@@ -10,6 +10,7 @@ namespace rd {
 struct Vertex {
     float pos[3];
     float normal[3];
+    float uv[2] = {0, 0};
 };
 
 struct MeshData {
@@ -33,12 +34,29 @@ public:
     // New vertex positions for a mesh whose triangles stay the same.
     void updateVertices(const std::vector<Vertex> &vertices);
     void draw() const;
+    // Part of the triangles: `count` indices from `first`.
+    void draw(uint32_t first, uint32_t count) const;
     bool valid() const { return mVao != 0; }
 
 private:
     void release();
     GLuint mVao = 0, mVbo = 0, mEbo = 0;
     GLsizei mCount = 0;
+};
+
+// An 8-bit RGBA image on the GPU, sRGB, with mipmaps.
+class Texture {
+public:
+    Texture() = default;
+    ~Texture();
+    Texture(const Texture &) = delete;
+    Texture &operator=(const Texture &) = delete;
+
+    void upload(int width, int height, const uint8_t *rgba);
+    GLuint id() const { return mId; }
+
+private:
+    GLuint mId = 0;
 };
 
 MeshData capsuleMesh(Vec3 a, Vec3 b, float radius, int segments = 20, int rings = 6);

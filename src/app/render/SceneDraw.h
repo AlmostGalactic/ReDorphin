@@ -39,6 +39,7 @@ private:
         std::array<std::vector<Mesh>, kNumParts> collision;
         bool hasModel = false;
         SkinnedModel model;
+        ModelLook materials;
         std::vector<std::unique_ptr<Mesh>> skinned; // one per copy drawn in a picture
         size_t used = 0;
     };

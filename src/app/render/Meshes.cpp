@@ -62,6 +62,8 @@ void Mesh::upload(const MeshData &data)
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex),
                           reinterpret_cast<void *>(offsetof(Vertex, normal)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void *>(offsetof(Vertex, uv)));
     glBindVertexArray(0);
     mCount = GLsizei(data.indices.size());
 }
@@ -79,6 +81,36 @@ void Mesh::draw() const
         return;
     glBindVertexArray(mVao);
     glDrawElements(GL_TRIANGLES, mCount, GL_UNSIGNED_INT, nullptr);
+}
+
+void Mesh::draw(uint32_t first, uint32_t count) const
+{
+    if (!mVao)
+        return;
+    glBindVertexArray(mVao);
+    glDrawElements(GL_TRIANGLES, GLsizei(count), GL_UNSIGNED_INT,
+                   reinterpret_cast<const void *>(size_t(first) * sizeof(uint32_t)));
+}
+
+Texture::~Texture()
+{
+    if (mId)
+        glDeleteTextures(1, &mId);
+}
+
+void Texture::upload(int width, int height, const uint8_t *rgba)
+{
+    if (!mId)
+        glGenTextures(1, &mId);
+    glBindTexture(GL_TEXTURE_2D, mId);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GLint(GL_SRGB8_ALPHA8), width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GLint(GL_LINEAR_MIPMAP_LINEAR));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GLint(GL_LINEAR));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GLint(GL_REPEAT));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GLint(GL_REPEAT));
+    glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 namespace {

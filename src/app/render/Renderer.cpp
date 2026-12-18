@@ -7,12 +7,22 @@ namespace rd {
 
 namespace {
 
+void drawItem(const DrawItem &d)
+{
+    if (d.count)
+        d.mesh->draw(d.first, d.count);
+    else
+        d.mesh->draw();
+}
+
 const char *kMeshVS = R"(#version 330 core
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec2 aUV;
 uniform mat4 uModel;
 uniform mat4 uViewProj;
 uniform mat4 uLightViewProj;
+out vec2 vUV;
 out vec3 vWorld;
 out vec3 vNormal;
 out vec4 vLight;
@@ -22,6 +32,7 @@ void main()
     vWorld = w.xyz;
     vNormal = mat3(uModel) * aNormal;
     vLight = uLightViewProj * w;
+    vUV = aUV;
     gl_Position = uViewProj * w;
 }
 )";
@@ -30,7 +41,11 @@ const char *kMeshFS = R"(#version 330 core
 in vec3 vWorld;
 in vec3 vNormal;
 in vec4 vLight;
+in vec2 vUV;
 uniform vec4 uColour;
+uniform int uTextured;
+uniform float uCutoff;
+uniform sampler2D uTex;
 uniform vec3 uLightDir;
 uniform vec3 uEye;
 uniform vec3 uFog;
@@ -69,6 +84,12 @@ void main()
     if (!gl_FrontFacing)
         n = -n;
     vec3 base = toLinear(uColour.rgb);
+    if (uTextured == 1) {
+        vec4 t = texture(uTex, vUV);
+        if (t.a < uCutoff)
+            discard;
+        base *= t.rgb;
+    }
     float dist = length(vWorld - uEye);
     if (uGround == 1) {
         float fade = exp(-dist * 0.04);
@@ -393,7 +414,7 @@ void Renderer::render(const RenderView &view, const RenderList &list, const Rend
         for (const auto *items : {&list.opaque, &list.translucent}) {
             for (const DrawItem &d : *items) {
                 setMat(mDepthProgram, "uModel", d.model);
-                d.mesh->draw();
+                drawItem(d);
             }
         }
         glDisable(GL_POLYGON_OFFSET_FILL);
@@ -422,6 +443,22 @@ void Renderer::render(const RenderView &view, const RenderList &list, const Rend
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, mShadowTex);
     glUniform1i(glGetUniformLocation(mMeshProgram, "uShadowMap"), 0);
+    glUniform1i(glGetUniformLocation(mMeshProgram, "uTex"), 1);
+    GLint texturedLoc = glGetUniformLocation(mMeshProgram, "uTextured");
+    GLint cutoffLoc = glGetUniformLocation(mMeshProgram, "uCutoff");
+    auto drawLit = [&](const DrawItem &d) {
+        setMat(mMeshProgram, "uModel", d.model);
+        setVec4(mMeshProgram, "uColour", d.colour);
+        glUniform1i(texturedLoc, d.texture ? 1 : 0);
+        glUniform1f(cutoffLoc, d.cutoff);
+        if (d.texture) {
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, d.texture);
+            glActiveTexture(GL_TEXTURE0);
+        }
+        drawItem(d);
+    };
+    glUniform1i(texturedLoc, 0);
     GLint groundLoc = glGetUniformLocation(mMeshProgram, "uGround");
 
     if (settings.grid) {
@@ -431,20 +468,14 @@ void Renderer::render(const RenderView &view, const RenderList &list, const Rend
         mGround.draw();
     }
     glUniform1i(groundLoc, 0);
-    for (const DrawItem &d : list.opaque) {
-        setMat(mMeshProgram, "uModel", d.model);
-        setVec4(mMeshProgram, "uColour", d.colour);
-        d.mesh->draw();
-    }
+    for (const DrawItem &d : list.opaque)
+        drawLit(d);
     if (!list.translucent.empty()) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
-        for (const DrawItem &d : list.translucent) {
-            setMat(mMeshProgram, "uModel", d.model);
-            setVec4(mMeshProgram, "uColour", d.colour);
-            d.mesh->draw();
-        }
+        for (const DrawItem &d : list.translucent)
+            drawLit(d);
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }

@@ -5,12 +5,17 @@
 #endif
 #define CGLTF_IMPLEMENTATION
 #include <cgltf.h>
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <numeric>
 #include <tuple>
@@ -137,6 +142,7 @@ struct Piece {
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
     bool trim = false;
+    int material = -1;
 };
 
 // Splits a triangle soup into its connected pieces, treating vertices at the same position as
@@ -201,7 +207,88 @@ void smoothNormals(std::vector<Vertex> &verts, const std::vector<uint32_t> &indi
     }
 }
 
-bool readModel(const std::string &path, std::vector<Piece> &soups, std::string &error)
+// The base colour image of a material, from the GLB itself, a data URI or a file beside the model.
+bool readImage(const cgltf_options &options, const cgltf_image *image, const std::string &modelPath, ModelMaterial &out)
+{
+    int w = 0, h = 0, n = 0;
+    stbi_uc *pixels = nullptr;
+    if (image->buffer_view && image->buffer_view->buffer->data) {
+        const cgltf_buffer_view *bv = image->buffer_view;
+        const stbi_uc *bytes = static_cast<const stbi_uc *>(bv->buffer->data) + bv->offset;
+        pixels = stbi_load_from_memory(bytes, int(bv->size), &w, &h, &n, 4);
+    } else if (image->uri && std::strncmp(image->uri, "data:", 5) == 0) {
+        const char *comma = std::strstr(image->uri, ";base64,");
+        if (!comma)
+            return false;
+        const char *b64 = comma + 8;
+        size_t len = std::strlen(b64);
+        size_t size = len / 4 * 3 - (len >= 1 && b64[len - 1] == '=') - (len >= 2 && b64[len - 2] == '=');
+        void *decoded = nullptr;
+        if (cgltf_load_buffer_base64(&options, size, b64, &decoded) != cgltf_result_success)
+            return false;
+        pixels = stbi_load_from_memory(static_cast<const stbi_uc *>(decoded), int(size), &w, &h, &n, 4);
+        std::free(decoded);
+    } else if (image->uri) {
+        std::string uri = image->uri;
+        cgltf_decode_uri(uri.data());
+        uri.resize(std::strlen(uri.c_str()));
+        std::filesystem::path file = std::filesystem::path(modelPath).parent_path() / std::filesystem::path(std::u8string(uri.begin(), uri.end()));
+        pixels = stbi_load(file.string().c_str(), &w, &h, &n, 4);
+    }
+    if (!pixels)
+        return false;
+    out.width = w;
+    out.height = h;
+    out.rgba.assign(pixels, pixels + size_t(w) * size_t(h) * 4);
+    stbi_image_free(pixels);
+    // Halve very large images; nothing in a viewport needs more than 4K.
+    while (out.width > 4096 || out.height > 4096) {
+        int hw = std::max(out.width / 2, 1), hh = std::max(out.height / 2, 1);
+        std::vector<uint8_t> half(size_t(hw) * size_t(hh) * 4);
+        for (int y = 0; y < hh; ++y)
+            for (int x = 0; x < hw; ++x)
+                for (int c = 0; c < 4; ++c) {
+                    int sum = 0;
+                    for (int k = 0; k < 4; ++k) {
+                        int sx = std::min(2 * x + (k & 1), out.width - 1), sy = std::min(2 * y + (k >> 1), out.height - 1);
+                        sum += out.rgba[(size_t(sy) * size_t(out.width) + size_t(sx)) * 4 + size_t(c)];
+                    }
+                    half[(size_t(y) * size_t(hw) + size_t(x)) * 4 + size_t(c)] = uint8_t(sum / 4);
+                }
+        out.rgba = std::move(half);
+        out.width = hw;
+        out.height = hh;
+    }
+    return true;
+}
+
+ModelMaterial readMaterial(const cgltf_options &options, const cgltf_material &m, const std::string &modelPath)
+{
+    ModelMaterial out;
+    const float *factor = nullptr;
+    const cgltf_texture *texture = nullptr;
+    if (m.has_pbr_metallic_roughness) {
+        factor = m.pbr_metallic_roughness.base_color_factor;
+        texture = m.pbr_metallic_roughness.base_color_texture.texture;
+    } else if (m.has_pbr_specular_glossiness) {
+        factor = m.pbr_specular_glossiness.diffuse_factor;
+        texture = m.pbr_specular_glossiness.diffuse_texture.texture;
+    }
+    // Factors are linear; colours here are sRGB.
+    if (factor)
+        out.colour = Vec4(std::pow(factor[0], 1.0f / 2.2f), std::pow(factor[1], 1.0f / 2.2f),
+                          std::pow(factor[2], 1.0f / 2.2f), factor[3]);
+    if (texture && texture->image)
+        readImage(options, texture->image, modelPath, out);
+    if (m.alpha_mode == cgltf_alpha_mode_mask)
+        out.cutoff = m.alpha_cutoff;
+    else if (m.alpha_mode == cgltf_alpha_mode_blend)
+        out.cutoff = 0.5f;
+    return out;
+}
+
+bool readModel(const std::string &path, std::vector<Piece> &soups, std::string &error,
+               std::vector<ModelMaterial> *materials = nullptr)
 {
     cgltf_options options{};
     cgltf_data *data = nullptr;
@@ -214,6 +301,11 @@ bool readModel(const std::string &path, std::vector<Piece> &soups, std::string &
         error = "cannot load the buffers of " + path;
         return false;
     }
+    if (materials) {
+        materials->clear();
+        for (cgltf_size i = 0; i < data->materials_count; ++i)
+            materials->push_back(readMaterial(options, data->materials[i], path));
+    }
     for (cgltf_size n = 0; n < data->nodes_count; ++n) {
         const cgltf_node &node = data->nodes[n];
         if (!node.mesh)
@@ -225,17 +317,21 @@ bool readModel(const std::string &path, std::vector<Piece> &soups, std::string &
         Mat44 normalMatrix = world.Inversed3x3().Transposed3x3();
         for (cgltf_size pi = 0; pi < node.mesh->primitives_count; ++pi) {
             const cgltf_primitive &prim = node.mesh->primitives[pi];
-            const cgltf_accessor *positions = nullptr, *normals = nullptr;
+            const cgltf_accessor *positions = nullptr, *normals = nullptr, *uvs = nullptr;
             for (cgltf_size a = 0; a < prim.attributes_count; ++a) {
-                if (prim.attributes[a].type == cgltf_attribute_type_position)
-                    positions = prim.attributes[a].data;
-                else if (prim.attributes[a].type == cgltf_attribute_type_normal)
-                    normals = prim.attributes[a].data;
+                const cgltf_attribute &at = prim.attributes[a];
+                if (at.type == cgltf_attribute_type_position)
+                    positions = at.data;
+                else if (at.type == cgltf_attribute_type_normal)
+                    normals = at.data;
+                else if (at.type == cgltf_attribute_type_texcoord && at.index == 0)
+                    uvs = at.data;
             }
             if (prim.type != cgltf_primitive_type_triangles || !positions)
                 continue;
             Piece soup;
             soup.trim = prim.material && prim.material->name && std::strstr(prim.material->name, "joint");
+            soup.material = prim.material ? int(prim.material - data->materials) : -1;
             for (cgltf_size v = 0; v < positions->count; ++v) {
                 float p[3], nrm[3] = {0, 0, 0};
                 cgltf_accessor_read_float(positions, v, p, 3);
@@ -243,7 +339,11 @@ bool readModel(const std::string &path, std::vector<Piece> &soups, std::string &
                     cgltf_accessor_read_float(normals, v, nrm, 3);
                 Vec3 wp = world * Vec3(p[0], p[1], p[2]);
                 Vec3 wn = normalMatrix.Multiply3x3(Vec3(nrm[0], nrm[1], nrm[2])).NormalizedOr(Vec3::sAxisY());
-                soup.vertices.push_back({{wp.GetX(), wp.GetY(), wp.GetZ()}, {wn.GetX(), wn.GetY(), wn.GetZ()}});
+                float uv[2] = {0, 0};
+                if (uvs)
+                    cgltf_accessor_read_float(uvs, v, uv, 2);
+                soup.vertices.push_back(
+                    {{wp.GetX(), wp.GetY(), wp.GetZ()}, {wn.GetX(), wn.GetY(), wn.GetZ()}, {uv[0], uv[1]}});
             }
             if (prim.indices) {
                 for (cgltf_size i = 0; i < prim.indices->count; ++i)
@@ -304,14 +404,21 @@ bool loadMannequin(const CharacterDef &def, const std::string &path, MannequinMe
     return true;
 }
 
-bool readModelMesh(const std::string &path, MeshData &out, std::string &error)
+bool readModelFile(const std::string &path, Model &out, std::string &error)
 {
     std::vector<Piece> soups;
-    if (!readModel(path, soups, error))
-        return false;
     out = {};
-    for (Piece &soup : soups)
-        out.append({std::move(soup.vertices), std::move(soup.indices)});
+    if (!readModel(path, soups, error, &out.materials))
+        return false;
+    for (Piece &soup : soups) {
+        uint32_t first = uint32_t(out.mesh.indices.size());
+        out.mesh.append({std::move(soup.vertices), std::move(soup.indices)});
+        uint32_t count = uint32_t(out.mesh.indices.size()) - first;
+        if (!out.groups.empty() && out.groups.back().material == soup.material)
+            out.groups.back().count += count;
+        else
+            out.groups.push_back({first, count, soup.material});
+    }
     return true;
 }
 

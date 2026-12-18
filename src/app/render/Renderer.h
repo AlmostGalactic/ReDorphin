@@ -11,6 +11,9 @@ struct DrawItem {
     const Mesh *mesh = nullptr;
     Mat44 model = Mat44::sIdentity();
     Vec4 colour = Vec4(1, 1, 1, 1); // sRGB, alpha < 1 draws see-through
+    GLuint texture = 0;             // multiplies the colour
+    float cutoff = 0.0f;            // texels less opaque than this are not drawn
+    uint32_t first = 0, count = 0;  // part of the mesh's triangles; all of them when count is 0
 };
 
 struct LineVertex {

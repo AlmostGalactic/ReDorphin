@@ -80,7 +80,8 @@ void hint(const char *text)
 void RigSetup::start(Editor &ed, const std::string &path)
 {
     mRig = Rig{};
-    mRaw = mPlaced = MeshData{};
+    mModel = Model{};
+    mPlaced = MeshData{};
     mPath = path;
     mError.clear();
     mStep = Step::Model;
@@ -91,8 +92,10 @@ void RigSetup::start(Editor &ed, const std::string &path)
             mPath.clear();
         } else {
             std::string err;
-            if (!mRig.model.empty() && readModelMesh(mRig.model, mRaw, err))
+            if (!mRig.model.empty() && readModelFile(mRig.model, mModel, err)) {
+                mLook.upload(mModel);
                 placeModel();
+            }
             else if (!mRig.model.empty())
                 mError = "The model is missing: " + err;
             mHeight = bodyScale(buildCharacterDef(mRig)) * standardCharacter().height;
@@ -107,20 +110,21 @@ void RigSetup::start(Editor &ed, const std::string &path)
 
 void RigSetup::loadModel(const std::string &path)
 {
-    MeshData raw;
+    Model raw;
     std::string err;
-    if (!readModelMesh(path, raw, err)) {
+    if (!readModelFile(path, raw, err)) {
         mError = err;
         return;
     }
     mError.clear();
-    mRaw = std::move(raw);
+    mModel = std::move(raw);
+    mLook.upload(mModel);
     mRig.model = path;
     mRig.modelYaw = 0.0f;
     mRig.modelZUp = false;
     // Many exporters write Z up; a model much deeper than it is tall is probably one of them.
     Vec3 lo, hi;
-    bounds(mRaw, lo, hi);
+    bounds(mModel.mesh, lo, hi);
     Vec3 size = hi - lo;
     mRig.modelZUp = size.GetZ() > 1.5f * size.GetY();
     mRig.joints = {};
@@ -136,7 +140,7 @@ void RigSetup::fitModel()
     r.modelScale = 1.0f;
     r.modelOffset = Vec3::sZero();
     Vec3 lo, hi;
-    bounds(rd::placeModel(mRaw, r), lo, hi);
+    bounds(rd::placeModel(mModel.mesh, r), lo, hi);
     float tall = std::max(hi.GetY() - lo.GetY(), 1e-6f);
     mRig.modelScale = mHeight / tall;
     Vec3 c = (lo + hi) * 0.5f * mRig.modelScale;
@@ -146,7 +150,7 @@ void RigSetup::fitModel()
 
 void RigSetup::placeModel()
 {
-    mPlaced = rd::placeModel(mRaw, mRig);
+    mPlaced = rd::placeModel(mModel.mesh, mRig);
     if (!mPlaced.indices.empty())
         mModelMesh.upload(mPlaced);
     mRestDirty = true;
@@ -205,7 +209,7 @@ void RigSetup::stepModel()
     }
     ImGui::SameLine();
     ImGui::TextDisabled("%s", mRig.model.empty() ? "glTF or GLB" : fs::path(mRig.model).filename().string().c_str());
-    if (mRaw.indices.empty()) {
+    if (mModel.mesh.indices.empty()) {
         hint("Any humanoid model, standing, in a T-pose or with its arms down. It does not need bones or "
              "weights; the joints are placed by hand in the next step.");
         return;
@@ -236,8 +240,29 @@ void RigSetup::stepJoints()
         Vec3 lo, hi;
         bounds(mPlaced, lo, hi);
         float tall = mPlaced.vertices.empty() ? mHeight : hi.GetY() - lo.GetY();
-        float wide = hi.GetX() - lo.GetX();
-        mRig.joints = guessJoints(tall, lo.GetY(), wide > 0.7f * tall);
+        mRig.joints = guessJoints(tall, lo.GetY(), false);
+        // Each arm runs from the shoulder towards the furthest point out to that side above the
+        // hips, the fingertips, whether the model holds its arms out, down or anywhere between.
+        for (Side side : {Side::Left, Side::Right}) {
+            float dir = side == Side::Left ? 1.0f : -1.0f;
+            Vec3 tip = Vec3::sZero();
+            float best = -1e30f;
+            for (const Vertex &v : mPlaced.vertices) {
+                if (v.pos[1] < lo.GetY() + 0.4f * tall)
+                    continue;
+                if (v.pos[0] * dir > best) {
+                    best = v.pos[0] * dir;
+                    tip = Vec3(v.pos[0], v.pos[1], v.pos[2]);
+                }
+            }
+            if (best <= 0.0f)
+                continue;
+            Limb arm = armOf(side);
+            Vec3 shoulder = mRig.joints[idx(arm.upper)];
+            Vec3 reach = tip - shoulder;
+            mRig.joints[idx(arm.lower)] = shoulder + reach * 0.4f;
+            mRig.joints[idx(arm.end)] = shoulder + reach * 0.77f;
+        }
         mRestDirty = true;
     }
     ImGui::Checkbox("Mirror left and right", &mSymmetric);
@@ -404,7 +429,7 @@ void RigSetup::buildList(RenderList &list)
             rebuildRest();
         CharacterDef def = buildCharacterDef(mRig);
         if (mRestMesh.valid())
-            list.translucent.push_back({&mRestMesh, Mat44::sIdentity(), Vec4(skin.GetX(), skin.GetY(), skin.GetZ(), 0.35f)});
+            mLook.push(list, mRestMesh, Mat44::sIdentity(), skin, Vec4::sZero(), 0.35f);
         for (int i = 0; i < kNumParts; ++i) {
             bool picked = mStep == Step::Colliders && i == mSelected;
             Vec4 c = picked ? Vec4(1.0f, 0.62f, 0.25f, 1.0f) : Vec4(0.45f, 0.62f, 0.85f, 1.0f);
@@ -414,7 +439,7 @@ void RigSetup::buildList(RenderList &list)
         return;
     }
     if (mModelMesh.valid() && !mPlaced.indices.empty())
-        list.opaque.push_back({&mModelMesh, Mat44::sIdentity(), skin});
+        mLook.push(list, mModelMesh, Mat44::sIdentity(), skin, Vec4::sZero(), 1.0f);
 }
 
 void RigSetup::preview(Editor &ed)
@@ -618,7 +643,7 @@ void RigSetup::draw(Editor &ed)
         return;
     }
 
-    bool haveModel = !mRaw.indices.empty() || !mPath.empty();
+    bool haveModel = !mModel.mesh.indices.empty() || !mPath.empty();
     for (int i = 0; i < int(Step::Count); ++i) {
         if (i > 0)
             ImGui::SameLine();

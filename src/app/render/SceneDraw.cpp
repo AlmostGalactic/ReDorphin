@@ -86,10 +86,11 @@ SceneDraw::RigLook &SceneDraw::rigLook(const std::string &path)
         for (const ShapeDef &s : def->parts[i].shapes)
             slot->collision[i].emplace_back(shapeMesh(s));
     Rig rig;
-    MeshData placed;
+    Model placed;
     std::string error;
     if (loadRig(rig, path) && loadPlacedModel(rig, placed, error)) {
-        slot->model = bindModel(rig, placed);
+        slot->model = bindModel(rig, placed.mesh);
+        slot->materials.upload(placed);
         slot->hasModel = !slot->model.indices.empty();
     }
     return *slot;
@@ -151,8 +152,11 @@ void SceneDraw::addFrame(RenderList &out, const Scene &scene, const FrameState &
         RigLook *look = scene.characters[c].rig.empty() ? nullptr : &rigLook(scene.characters[c].rig);
         if (look && look->hasModel && !opt.showCollision) {
             bool hovered = opt.hovered.kind == ObjectRef::Kind::Character && opt.hovered.index == int(c);
-            Vec4 colour = hovered ? tint(base, 0.45f, highlight) : selected && opt.ghostAlpha <= 0 ? tint(base, 0.12f, white) : base;
-            push(out, skinnedMesh(*look, frame.characters[c]), Mat44::sIdentity(), colour);
+            Vec4 over = hovered                            ? Vec4(highlight.GetX(), highlight.GetY(), highlight.GetZ(), 0.45f)
+                        : selected && opt.ghostAlpha <= 0 ? Vec4(1, 1, 1, 0.12f)
+                                                          : Vec4::sZero();
+            look->materials.push(out, skinnedMesh(*look, frame.characters[c]), Mat44::sIdentity(), base, over,
+                                 base.GetW());
             continue;
         }
         for (int p = 0; p < kNumParts; ++p) {

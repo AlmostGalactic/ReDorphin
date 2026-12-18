@@ -45,6 +45,7 @@ using GLintptr = std::ptrdiff_t;
     X(void, TexParameteri, GLenum, GLenum, GLint)                                                                  \
     X(void, TexParameterfv, GLenum, GLenum, const GLfloat *)                                                       \
     X(void, ActiveTexture, GLenum)                                                                                 \
+    X(void, GenerateMipmap, GLenum)                                                                                \
     X(GLuint, CreateShader, GLenum)                                                                                \
     X(void, ShaderSource, GLuint, GLsizei, const GLchar *const *, const GLint *)                                   \
     X(void, CompileShader, GLuint)                                                                                 \
@@ -131,6 +132,11 @@ constexpr GLenum GL_DEPTH_COMPONENT24 = 0x81A6;
 constexpr GLenum GL_DEPTH24_STENCIL8 = 0x88F0;
 constexpr GLenum GL_TEXTURE_2D = 0x0DE1;
 constexpr GLenum GL_TEXTURE0 = 0x84C0;
+constexpr GLenum GL_TEXTURE1 = 0x84C1;
+constexpr GLenum GL_REPEAT = 0x2901;
+constexpr GLenum GL_LINEAR_MIPMAP_LINEAR = 0x2703;
+constexpr GLenum GL_SRGB8_ALPHA8 = 0x8C43;
+constexpr GLenum GL_UNPACK_ALIGNMENT = 0x0CF5;
 constexpr GLenum GL_TEXTURE_MIN_FILTER = 0x2801;
 constexpr GLenum GL_TEXTURE_MAG_FILTER = 0x2800;
 constexpr GLenum GL_TEXTURE_WRAP_S = 0x2802;

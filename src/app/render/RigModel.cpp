@@ -94,21 +94,21 @@ MeshData placeModel(const MeshData &raw, const Rig &rig)
     for (Vertex &v : out.vertices) {
         Vec3 p = turn * (posOf(v) * rig.modelScale) + rig.modelOffset;
         Vec3 n = turn * normalOf(v);
-        v = {{p.GetX(), p.GetY(), p.GetZ()}, {n.GetX(), n.GetY(), n.GetZ()}};
+        p.StoreFloat3(reinterpret_cast<JPH::Float3 *>(v.pos));
+        n.StoreFloat3(reinterpret_cast<JPH::Float3 *>(v.normal));
     }
     return out;
 }
 
-bool loadPlacedModel(const Rig &rig, MeshData &out, std::string &error)
+bool loadPlacedModel(const Rig &rig, Model &out, std::string &error)
 {
-    MeshData raw;
     if (rig.model.empty()) {
         error = "the rig has no model";
         return false;
     }
-    if (!readModelMesh(rig.model, raw, error))
+    if (!readModelFile(rig.model, out, error))
         return false;
-    out = placeModel(raw, rig);
+    out.mesh = placeModel(out.mesh, rig);
     return true;
 }
 
@@ -157,6 +157,8 @@ SkinnedModel bindModel(const Rig &rig, const MeshData &placed)
         float x = std::clamp(1.0f - (s2 - s1) / 0.5f, 0.0f, 1.0f);
         float w2 = 0.5f * x * x * (3.0f - 2.0f * x);
         SkinnedModel::Influence &in = m.vertices[v];
+        in.uv[0] = placed.vertices[v].uv[0];
+        in.uv[1] = placed.vertices[v].uv[1];
         int parts[2] = {first, second};
         float weights[2] = {1.0f - w2, w2};
         for (int k = 0; k < 2; ++k) {
@@ -183,7 +185,50 @@ void skinModel(const SkinnedModel &model, const std::array<BodyXform, kNumParts>
             n += (x.rot * in.normal[k]) * in.weight[k];
         }
         n = n.NormalizedOr(Vec3::sAxisY());
-        out[v] = {{p.GetX(), p.GetY(), p.GetZ()}, {n.GetX(), n.GetY(), n.GetZ()}};
+        out[v] = {{p.GetX(), p.GetY(), p.GetZ()}, {n.GetX(), n.GetY(), n.GetZ()}, {in.uv[0], in.uv[1]}};
+    }
+}
+
+void ModelLook::upload(const Model &model)
+{
+    mGroups = model.groups;
+    mMaterials.clear();
+    mMaterials.resize(model.materials.size());
+    for (size_t i = 0; i < model.materials.size(); ++i) {
+        const ModelMaterial &src = model.materials[i];
+        Material &m = mMaterials[i];
+        m.colour = src.colour;
+        m.cutoff = src.cutoff;
+        bool white = src.colour.GetX() > 0.99f && src.colour.GetY() > 0.99f && src.colour.GetZ() > 0.99f;
+        m.own = !src.rgba.empty() || !white;
+        if (!src.rgba.empty()) {
+            m.texture = std::make_unique<Texture>();
+            m.texture->upload(src.width, src.height, src.rgba.data());
+        }
+    }
+}
+
+void ModelLook::push(RenderList &out, const Mesh &mesh, const Mat44 &at, Vec4 plain, Vec4 highlight, float alpha) const
+{
+    auto blend = [&](Vec4 c) {
+        Vec4 r = c + (highlight - c) * highlight.GetW();
+        return Vec4(r.GetX(), r.GetY(), r.GetZ(), alpha);
+    };
+    for (const ModelGroup &g : mGroups) {
+        DrawItem d;
+        d.mesh = &mesh;
+        d.model = at;
+        d.first = g.first;
+        d.count = g.count;
+        const Material *m = g.material >= 0 && g.material < int(mMaterials.size()) ? &mMaterials[g.material] : nullptr;
+        if (m && m->own) {
+            d.colour = blend(m->colour);
+            d.texture = m->texture ? m->texture->id() : 0;
+            d.cutoff = m->cutoff;
+        } else {
+            d.colour = blend(plain);
+        }
+        (alpha < 0.999f ? out.translucent : out.opaque).push_back(d);
     }
 }
 
@@ -221,8 +266,12 @@ std::array<std::vector<ShapeDef>, kNumParts> fitShapes(const Rig &rig, const Mes
             auto [x0, x1] = axisRange(0, 0.05f, 0.95f);
             auto [y0, y1] = axisRange(1, 0.05f, 0.95f);
             auto [z0, z1] = axisRange(2, 0.05f, 0.95f);
-            float r = limit(0.9f * 0.5f * (z1 - z0));
-            float half = std::max(0.45f * (x1 - x0) - r, 0.005f);
+            // Arms held near the body would widen it; keep the torso within reach of the standard
+            // proportions.
+            float r = std::clamp(0.9f * 0.5f * (z1 - z0), 0.6f * r0, 1.5f * r0);
+            float wide = 0.5f * (s.b - s.a).Length() + r0;
+            float half = std::clamp(0.45f * (x1 - x0), 0.7f * wide, 1.3f * wide) - r;
+            half = std::max(half, 0.005f);
             Vec3 c(0.0f, 0.5f * (y0 + y1), 0.5f * (z0 + z1));
             s.a = c - Vec3(half, 0, 0);
             s.b = c + Vec3(half, 0, 0);

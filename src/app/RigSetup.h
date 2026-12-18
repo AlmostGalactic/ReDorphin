@@ -48,7 +48,8 @@ private:
     std::string mPath;        // where the rig was loaded from or saved to
     std::string mError;
     int mCharacter = -1;      // scene character to give the rig to
-    MeshData mRaw;            // the model as read
+    Model mModel;             // as read
+    ModelLook mLook;
     MeshData mPlaced;         // scaled, turned and moved
     float mHeight = 1.8f;
     bool mRestDirty = true;
