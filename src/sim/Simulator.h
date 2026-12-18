@@ -74,11 +74,15 @@ private:
         std::shared_ptr<const Clip> clip;
         Quat clipTurn = Quat::sIdentity();
         Vec3 clipShift = Vec3::sZero();
+        float hold = 1.0f; // how much the body is still held on the clip; gone once knocked away
+        bool knocked = false;
     };
 
     std::shared_ptr<const Clip> clip(const std::string &path);
     // The pose an animation event has the character in, `t` seconds after it started.
     Pose animationPose(const EventDef &e, const Running &run, float t) const;
+    void followClip(SimCharacter &ch, const Reflexes &rx, const EventDef &e, Running &run, Muscles &m, float t,
+                    float dt, float weight);
 
     void startEvent(int index);
     void stopEvent(int index);

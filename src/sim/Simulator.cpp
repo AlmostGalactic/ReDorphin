@@ -57,6 +57,8 @@ bool writesMuscles(const EventDef &e)
 {
     if (e.kind == EventKind::ActivePose)
         return true;
+    if (e.kind == EventKind::Animation)
+        return e.params.integer("Physics") == 1;
     if (e.kind != EventKind::Behaviour)
         return false;
     const BehaviourInfo *info = findBehaviour(e.behaviour);
@@ -219,7 +221,8 @@ void Simulator::driveCharacters(float dt, float frameTime, std::vector<DebugShap
             for (int i : order) {
                 const EventDef &e = mScene.events[i];
                 const Running &run = mRunning[i];
-                if (e.kind == EventKind::Animation && e.character == int(c) && run.clip && run.endedAt < 0 &&
+                if (e.kind == EventKind::Animation && e.params.integer("Physics") == 0 && e.character == int(c) &&
+                    run.clip && run.endedAt < 0 &&
                     (!anim || e.start >= anim->start)) {
                     anim = &e;
                     animRun = &run;
@@ -264,6 +267,8 @@ void Simulator::driveCharacters(float dt, float frameTime, std::vector<DebugShap
                 float ramp = blend > 0 ? clamp01(t / blend) : 1.0f;
                 float k = (1.0f - std::exp(-strength / 8.0f)) * 1.4f * ramp;
                 m.drivePose(pose, kAllParts, k);
+            } else if (e.kind == EventKind::Animation && full && run.clip && e.params.integer("Physics") == 1) {
+                followClip(ch, mReflexes[c], e, run, m, t, dt, weight);
             }
             m.blendOver(below, kAllParts, weight);
         }
@@ -355,7 +360,8 @@ void Simulator::startEvent(int index)
             float clipAnkles = std::min(first.pos[idx(Part::LeftFoot)].GetY(), first.pos[idx(Part::RightFoot)].GetY());
             run.clipShift = Vec3(here.GetX() - at.GetX(), ankles - clipAnkles, here.GetZ() - at.GetZ());
         }
-        applySimMode(e.character, SimMode::CollisionOnly);
+        if (e.params.integer("Physics") == 0)
+            applySimMode(e.character, SimMode::CollisionOnly);
         break;
     }
     default:
@@ -385,6 +391,52 @@ Pose Simulator::animationPose(const EventDef &e, const Running &run, float t) co
     return p;
 }
 
+void Simulator::followClip(SimCharacter &ch, const Reflexes &rx, const EventDef &e, Running &run, Muscles &m,
+                           float t, float dt, float weight)
+{
+    const CharacterDef &def = ch.def();
+    Pose now = animationPose(e, run, t), soon = animationPose(e, run, t + dt);
+    WorldPose a = forwardKinematics(def, now), b = forwardKinematics(def, soon);
+
+    // Knocked well off the clip, the body stops being held to it and the muscles let go of it
+    // over a moment, leaving the fall to the reflexes. Falling behind the clip on its own, say on
+    // a sharp turn, is not a knock; it is pulled back on.
+    Vec3 off = a.pos[0] - ch.pivot(Part::Pelvis);
+    float turned = toRotationVector(a.rot[0] * ch.rotation(Part::Pelvis).Conjugated()).Length();
+    bool jolted = rx.startle() > 0.1f || rx.impact() > 0.3f;
+    if ((jolted && (off.Length() > 0.25f || turned > 0.6f)) || off.Length() > 0.8f)
+        run.knocked = true;
+    if (run.knocked)
+        run.hold = std::max(0.0f, run.hold - dt / 0.3f);
+
+    m.drivePose(now, kAllParts, e.params.get("Strength", 1.0f) * run.hold);
+
+    float hold = e.params.get("Hold to clip") * run.hold * weight;
+    if (hold <= 0.0f)
+        return;
+    // Every part is pulled toward where the clip has it, in proportion to its weight, with no more
+    // than a firm hand could give; the pelvis is turned with it.
+    constexpr float kOmega = 12.0f;
+    for (int i = 0; i < kNumParts; ++i) {
+        float mass = def.parts[i].mass;
+        Part p = Part(i);
+        Vec3 vel = (b.pos[i] - a.pos[i]) / dt;
+        Vec3 force = ((a.pos[i] - ch.pivot(p)) * (kOmega * kOmega) + (vel - ch.velocity(p)) * (2.0f * kOmega)) * mass;
+        float most = mass * 25.0f;
+        if (force.Length() > most)
+            force *= most / force.Length();
+        ch.addForce(p, force * hold);
+    }
+    float inertia = ch.totalMass() * 0.12f;
+    Vec3 spin = toRotationVector(b.rot[0] * a.rot[0].Conjugated()) / dt;
+    Vec3 err = toRotationVector(a.rot[0] * ch.rotation(Part::Pelvis).Conjugated());
+    Vec3 torque = (err * (kOmega * kOmega) + (spin - ch.angularVelocity(Part::Pelvis)) * (2.0f * kOmega)) * inertia;
+    float most = ch.totalMass() * 4.5f;
+    if (torque.Length() > most)
+        torque *= most / torque.Length();
+    ch.addTorque(Part::Pelvis, torque * hold);
+}
+
 void Simulator::stopEvent(int index)
 {
     auto it = mRunning.find(index);
@@ -393,7 +445,8 @@ void Simulator::stopEvent(int index)
     const EventDef &e = mScene.events[index];
     // An animation that runs out hands the body to physics, unless asked to hold or another clip
     // carries on.
-    if (e.kind == EventKind::Animation && it->second.clip && e.params.integer("When it ends") == 0 &&
+    if (e.kind == EventKind::Animation && it->second.clip && e.params.integer("Physics") == 0 &&
+        e.params.integer("When it ends") == 0 &&
         e.character < int(mChars.size()) && mModes[e.character] != SimMode::Full) {
         bool more = false;
         for (int i = 0; i < int(mScene.events.size()); ++i) {

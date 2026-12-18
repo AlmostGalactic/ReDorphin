@@ -204,6 +204,8 @@ bool loadBvhClip(const CharacterDef &def, const std::string &path, Clip &out, st
     }
     if (data.empty() || frameTime <= 0.0f)
         return fail("no frames");
+    if (joints.empty() || joints[0].channels.size() < 3)
+        return fail("no skeleton to animate");
 
     // Which joint drives each part.
     std::array<int, kNumParts> map;
@@ -219,7 +221,14 @@ bool loadBvhClip(const CharacterDef &def, const std::string &path, Clip &out, st
         int hand = findJoint(joints, names({"lefthand", "leftwrist", "leftwristjoint", "lhand", "lwrist"}));
         int ankle = findJoint(joints, names({"leftankle", "leftanklejoint", "leftfoot", "lankle", "lfoot"}));
         Limb arm = armOf(side), leg = legOf(side);
-        auto up = [&](int j) { return j >= 0 ? joints[j].parent : -1; };
+        // Twist and roll helper bones are passed over.
+        auto up = [&](int j) {
+            j = j >= 0 ? joints[j].parent : -1;
+            while (j >= 0 && (normalised(joints[j].name).find("twist") != std::string::npos ||
+                              normalised(joints[j].name).find("roll") != std::string::npos))
+                j = joints[j].parent;
+            return j;
+        };
         map[idx(arm.end)] = hand;
         map[idx(arm.lower)] = up(hand);
         map[idx(arm.upper)] = up(up(hand));
@@ -340,8 +349,13 @@ bool loadBvhClip(const CharacterDef &def, const std::string &path, Clip &out, st
         }
     }
 
-    // Stand the clip on the ground: its lowest foot on the first frame is taken as floor level.
+    // Stand the clip on the ground: its lowest joint on the first frame is taken as floor level,
+    // and the pelvis is placed by where the clip's hip joints are, since what sits between them
+    // differs from one skeleton to the next.
+    bool legs = lHip >= 0 && rHip >= 0 && lAnkle >= 0 && rAnkle >= 0;
     float hipToAnkle = lAnkle >= 0 ? rest[hips].GetY() - rest[lAnkle].GetY() : 0.0f;
+    Vec3 ourHips = (def.part(Part::LeftUpperLeg).pivot + def.part(Part::RightUpperLeg).pivot) * 0.5f;
+    float ourAnkle = def.part(Part::LeftFoot).pivot.GetY();
     std::vector<Quat> rot(joints.size());
     std::vector<Vec3> pos(joints.size());
     auto pose = [&](const std::vector<float> &v) {
@@ -372,11 +386,28 @@ bool loadBvhClip(const CharacterDef &def, const std::string &path, Clip &out, st
             }
         }
     };
+    // Many exporters put a reference pose on the first frame or two, somewhere else entirely;
+    // leading frames that jump far further than the motion after them are dropped.
+    for (int dropped = 0; dropped < 5 && data.size() > 3; ++dropped) {
+        std::vector<Vec3> root;
+        for (size_t f = 0; f < std::min<size_t>(data.size(), 12); ++f) {
+            pose(data[f]);
+            root.push_back(pos[hips]);
+        }
+        std::vector<float> steps;
+        for (size_t f = 2; f < root.size(); ++f)
+            steps.push_back((root[f] - root[f - 1]).Length() * scale);
+        std::nth_element(steps.begin(), steps.begin() + steps.size() / 2, steps.end());
+        float jump = (root[1] - root[0]).Length() * scale;
+        if (jump < 0.1f || jump < 10.0f * steps[steps.size() / 2])
+            break;
+        data.erase(data.begin());
+    }
     pose(data.front());
     float floor = 1e9f;
-    for (int a : {lAnkle, rAnkle})
-        if (a >= 0)
-            floor = std::min(floor, pos[a].GetY());
+    for (int j : map)
+        if (j >= 0)
+            floor = std::min(floor, pos[j].GetY());
     if (floor > 1e8f)
         floor = pos[hips].GetY() - hipToAnkle;
 
@@ -395,9 +426,14 @@ bool loadBvhClip(const CharacterDef &def, const std::string &path, Clip &out, st
             else
                 w.rot[i] = parent >= 0 ? w.rot[parent] : Quat::sIdentity();
         }
-        Vec3 h = align * pos[hips];
-        w.pos[0] = Vec3(h.GetX() * scale, scale * (h.GetY() - floor - hipToAnkle) + pelvisDef.pivot.GetY(),
-                        h.GetZ() * scale);
+        if (legs) {
+            Vec3 h = align * ((pos[lHip] + pos[rHip]) * 0.5f - Vec3(0, floor, 0)) * scale + Vec3(0, ourAnkle, 0);
+            w.pos[0] = h + w.rot[0] * (pelvisDef.pivot - ourHips);
+        } else {
+            Vec3 h = align * pos[hips];
+            w.pos[0] = Vec3(h.GetX() * scale, scale * (h.GetY() - floor - hipToAnkle) + pelvisDef.pivot.GetY(),
+                            h.GetZ() * scale);
+        }
         out.frames.push_back(localPose(def, w));
     }
     return true;

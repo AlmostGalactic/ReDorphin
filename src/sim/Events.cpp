@@ -70,6 +70,13 @@ const std::vector<ParamDef> &eventSchema(EventKind k)
                 0),
     };
     static const std::vector<ParamDef> animation = {
+        pChoice("Physics", {"Off", "Muscles follow the clip"}, 0,
+                "Off plays the clip exactly. With muscles following, the body is simulated and copes with "
+                "whatever it meets; a hard knock breaks it away from the clip."),
+        pFloat("Strength", 0.0f, 2.0f, 1.0f, "How firmly the muscles follow the clip."),
+        pFloat("Hold to clip", 0.0f, 1.0f, 0.7f,
+               "How strongly the body is kept on the clip's path, so it can walk or run without falling. "
+               "Let go of as soon as it is knocked away."),
         pFloat("Clip start", 0.0f, 600.0f, 0.0f, "Seconds into the clip to start from."),
         pFloat("Speed", 0.05f, 4.0f, 1.0f, "Playback speed."),
         pBool("Loop", false, "Start the clip again when it runs out, instead of holding the last frame."),
