@@ -74,9 +74,19 @@ Reflexes::Sensed Reflexes::sense(const SimCharacter &ch) const
         s.vel[i] = ch.velocity(kSensed[i]);
     }
     s.trunkSpin = ch.angularVelocity(Part::UpperSpine);
+    s.com = ch.centreOfMass();
     s.comVel = ch.centreOfMassVelocity();
-    float feet = (ch.footOnGround(Side::Left) ? 0.5f : 0.0f) + (ch.footOnGround(Side::Right) ? 0.5f : 0.0f);
-    s.support = feet * smoothstep((0.9f - trunkTilt(ch)) / 0.5f);
+    int feet = 0;
+    for (Side side : {Side::Left, Side::Right})
+        if (ch.footOnGround(side)) {
+            s.pivot += soleCentre(ch, side);
+            ++feet;
+        }
+    if (feet)
+        s.pivot /= float(feet);
+    s.footing = 0.5f * float(feet);
+    s.tilt = trunkTilt(ch);
+    s.support = s.footing * smoothstep((0.9f - s.tilt) / 0.5f);
     s.contacts = ch.contactsWithEnvironment();
     return s;
 }
@@ -91,31 +101,57 @@ const Reflexes::Sensed &Reflexes::perceived() const
 
 float Reflexes::predictImpact(const SimCharacter &ch, PhysicsWorld &world, const Sensed &s)
 {
-    // Only an unsupported body accelerates under gravity; a standing or lying one goes where it
-    // is already moving.
-    float gScale = 1.0f - std::max(s.support, clamp01(float(s.contacts) / 3.0f));
-    Vec3 g = world.gravity() * gScale;
-    constexpr float kStep = 0.06f, kHorizon = 0.9f, kRadius = 0.1f;
+    constexpr int kSteps = 15;
+    constexpr float kStep = 0.06f, kHorizon = kSteps * kStep, kRadius = 0.1f;
+    const Vec3 gravity = world.gravity();
+
+    // While the feet are planted the body topples about them like an inverted pendulum, which
+    // speeds up long before the body itself is moving fast.
+    float pendulum = s.footing * smoothstep((1.2f - s.tilt) / 0.5f);
+    Quat turn[kSteps + 1];
+    turn[0] = Quat::sIdentity();
+    if (pendulum > 0.0f) {
+        Vec3 r0 = s.com - s.pivot;
+        float lenSq = std::max(r0.LengthSq(), 0.05f);
+        Vec3 omega = r0.Cross(s.comVel) / lenSq;
+        Quat q = Quat::sIdentity();
+        constexpr int kSub = 3;
+        const float h = kStep / kSub;
+        for (int k = 1; k <= kSteps; ++k) {
+            for (int j = 0; j < kSub; ++j) {
+                omega += (q * r0).Cross(gravity) / lenSq * h;
+                q = (fromRotationVector(omega * h) * q).Normalized();
+            }
+            turn[k] = q;
+        }
+    }
+    // Free of the ground the body falls; resting on other parts it goes where it is moving.
+    int feetDown = int(s.footing * 2.0f + 0.5f);
+    Vec3 g = gravity * (1.0f - clamp01(float(s.contacts - feetDown) / 3.0f));
 
     float best = 0;
     for (int i = 0; i < 3; ++i) {
         if (ch.contact(kSensed[i]).touchingEnvironment)
             continue;
-        Vec3 p = s.pos[i], v = s.vel[i];
-        for (float t0 = 0; t0 < kHorizon; t0 += kStep) {
-            float t1 = t0 + kStep;
-            Vec3 a = p + v * t0 + g * (0.5f * t0 * t0);
-            Vec3 b = p + v * t1 + g * (0.5f * t1 * t1);
+        Vec3 path[kSteps + 1];
+        for (int k = 0; k <= kSteps; ++k) {
+            float t = k * kStep;
+            Vec3 flying = s.pos[i] + s.vel[i] * t + g * (0.5f * t * t);
+            Vec3 toppling = s.pivot + turn[k] * (s.pos[i] - s.pivot);
+            path[k] = pendulum > 0.0f ? toppling * pendulum + flying * (1.0f - pendulum) : flying;
+        }
+        for (int k = 0; k < kSteps; ++k) {
+            Vec3 a = path[k], b = path[k + 1];
             Vec3 seg = b - a;
             float len = seg.Length();
             if (len < 1e-5f)
-                break;
+                continue;
             Vec3 dir = seg / len;
             Vec3 hit, normal;
             if (!world.castSegment(a, b + dir * kRadius, ch.owner(), hit, normal))
                 continue;
-            float tti = t0 + std::max(0.0f, (hit - a).Length() - kRadius) / len * kStep;
-            Vec3 vHit = v + g * tti;
+            float tti = (k + std::max(0.0f, (hit - a).Length() - kRadius) / len) * kStep;
+            Vec3 vHit = seg / kStep;
             float speed = std::max(0.0f, -vHit.Dot(normal));
             float threat = kImpactWeight[i] * clamp01(speed / 2.2f) * (1.0f - smoothstep(tti / kHorizon));
             if (threat > best) {

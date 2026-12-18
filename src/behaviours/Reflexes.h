@@ -40,7 +40,11 @@ private:
         Vec3 pos[3];
         Vec3 vel[3];
         Vec3 trunkSpin = Vec3::sZero();
+        Vec3 com = Vec3::sZero();
         Vec3 comVel = Vec3::sZero();
+        Vec3 pivot = Vec3::sZero(); // middle of the soles on the ground
+        float footing = 0;          // share of the feet on the ground
+        float tilt = 0;
         float support = 0;
         int contacts = 0;
     };
