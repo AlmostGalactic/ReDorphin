@@ -77,6 +77,9 @@ struct JointDef {
     float swingYMin = 0, swingYMax = 0;
     float swingZMin = 0, swingZMax = 0;
     float maxTorque = 100.0f;     // N m at full strength
+    // Spring stiffness relative to strength. Light limbs on strong joints would otherwise snap to
+    // their targets like servos, with none of the lag and give of the heavier body.
+    float springiness = 1.0f;
     float passiveDamping = 2.0f;  // N m of viscous-like resistance when not driven
 };
 

@@ -127,6 +127,7 @@ CharacterDef build()
     set(Part::LeftShoulder, "LeftClavicleJoint", Part::UpperSpine, Vec3(0.03f, 1.46f, -0.01f), 1.5f,
         {capsule(Vec3(0.02f, 0, 0), Vec3(0.13f, -0.01f, 0), 0.04f)},
         joint(left, up, {-0.20f, 0.20f, -0.35f, 0.25f, -0.15f, 0.50f}, 110, 2));
+    P[idx(Part::LeftShoulder)].joint.springiness = 0.5f;
 
     // Shoulder: limits are centred on an arm pointing forward, out and down. In limit space the
     // rest pose sits at Y = +0.6 (behind centre) and Z = -0.7 (inside centre).
@@ -135,16 +136,19 @@ CharacterDef build()
         {capsule(Vec3(0, -0.03f, 0), Vec3(0.025f, -0.26f, 0), 0.042f)},
         joint(Vec3(0.025f, -0.23f, 0), left, {-1.20f, 1.20f, -2.00f, 1.50f, -1.20f, 1.70f}, 130, 1.5f,
               shoulderCentre));
+    P[idx(Part::LeftUpperArm)].joint.springiness = 0.4f;
 
     // Elbow: twist about the flexion axis (+ = forearm forward), Y = pronation about the forearm.
     set(Part::LeftForearm, "LeftElbowJoint", Part::LeftUpperArm, Vec3(0.205f, 1.15f, -0.01f), 1.3f,
         {capsule(Vec3(0, -0.02f, 0), Vec3(0.015f, -0.24f, 0), 0.036f)},
         joint(-left, Vec3(0.015f, -0.26f, 0), {-0.03f, 2.50f, -1.20f, 1.20f, -0.05f, 0.05f}, 85, 1));
+    P[idx(Part::LeftForearm)].joint.springiness = 0.12f;
 
     // Wrist: twist along the hand, Y about forward = flexion(-)/extension(+), Z = deviation.
     set(Part::LeftHand, "LeftWristJoint", Part::LeftForearm, Vec3(0.22f, 0.89f, -0.01f), 0.5f,
         {box(Vec3(0.005f, -0.085f, 0), Vec3(0.016f, 0.085f, 0.045f))},
         joint(down, Vec3::sAxisZ(), {-0.20f, 0.20f, -1.20f, 1.00f, -0.40f, 0.40f}, 25, 0.4f));
+    P[idx(Part::LeftHand)].joint.springiness = 0.08f;
 
     // Hip: Y = extension(+)/flexion(-), Z = abduction(+). Centred on a leg flexed forward 0.8 rad.
     Quat hipCentre = Quat::sRotation(Vec3::sAxisX(), -0.8f);

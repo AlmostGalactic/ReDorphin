@@ -53,7 +53,8 @@ void CatchFallArms::drive(BehaviourContext &ctx, Muscles &m, Vec3 fallDir)
     float give = mImpactTime < 0 ? 0.0f : clamp01((mElapsed - mImpactTime) / 0.35f);
 
     float reachT = smoothstep(mElapsed / (speedToSeconds(armsSpeed) * 0.6f));
-    float k = muscle(armsStrength) * lerp(1.0f, 0.35f, give);
+    // A protective reach is braced hard, then gives once the hands are down.
+    float k = muscle(armsStrength) * lerp(1.8f, 0.35f, give);
     bool backwards = fallDir.Dot(ch.forward()) < -0.3f;
     for (Side s : {Side::Left, Side::Right}) {
         Limb l = armOf(s);

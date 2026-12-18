@@ -264,7 +264,7 @@ void SimCharacter::applyDrives(float strengthScale)
             // Explicit stiffness rather than Jolt's frequency mode: a frequency spring scales with
             // the effective inertia across the joint, which the light body dominates, so an ankle
             // would be as weak as a foot is light.
-            float stiffness = j.maxTorque * kStiffnessPerTorque * std::min(s, 1.5f);
+            float stiffness = j.maxTorque * j.springiness * kStiffnessPerTorque * std::min(s, 1.5f);
             float damping = stiffness * kDampingTime * std::clamp(d.damping, 0.05f, 3.0f);
             float torque = j.maxTorque * std::min(2.0f, s * 1.25f);
             for (Axis a : kRotAxes) {
