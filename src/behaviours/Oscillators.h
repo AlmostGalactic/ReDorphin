@@ -13,6 +13,7 @@ struct WindmillArms {
     float phaseOffset = 0.0f;
     float yxOffset = 0.1f;
     float zxOffset = 0.0f;
+    float elbowBend = 0.0f; // held bend the elbow swings around
 
     void drive(Muscles &m, float time, float strength, float blend);
 };

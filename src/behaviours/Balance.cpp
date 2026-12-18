@@ -233,7 +233,11 @@ public:
         if (windmill) {
             WindmillArms arms;
             arms.velocity = 0.4f + 0.6f * armsSpeed;
-            arms.shoulderAmp = 0.5f;
+            // Arms thrown out low with bent elbows, not held up in a T.
+            arms.shoulderAmp = 0.3f;
+            arms.zxOffset = -0.6f;
+            arms.elbowBend = 1.0f;
+            arms.elbowAmp = 0.6f;
             arms.drive(m, mTime, armsStrength, clamp01(mTime / 0.2f));
         } else {
             balanceArms(ch, m, ctrl, s, muscle(armsStrength) * 0.6f);

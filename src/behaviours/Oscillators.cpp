@@ -19,7 +19,7 @@ void WindmillArms::drive(Muscles &m, float time, float strength, float blend)
         float abduct = 1.35f + zxOffset * 0.9f + shoulderAmp * 0.9f * std::sin(phase);
         float flex = -(yxOffset * 0.9f) - shoulderAmp * 0.9f * std::cos(phase);
         Quat shoulder = Quat::sRotation(Vec3::sAxisZ(), abduct) * Quat::sRotation(Vec3::sAxisX(), flex);
-        float elbow = elbowAmp * 0.9f * (0.5f + 0.5f * std::sin(phase + 1.2f));
+        float elbow = elbowBend + elbowAmp * 0.9f * (0.5f + 0.5f * std::sin(phase + 1.2f));
         Quat fore = Quat::sRotation(-Vec3::sAxisX(), elbow);
         if (!left)
             shoulder = mirrorQuat(shoulder);
