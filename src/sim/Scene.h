@@ -18,6 +18,7 @@ struct SceneSettings {
 
 struct CharacterInstance {
     std::string name = "Character";
+    std::string rig; // custom character file; empty for the standard character
     Vec3 position = Vec3::sZero(); // where the pelvis is placed horizontally; height comes from the pose
     float yaw = 0.0f;              // radians about +Y; 0 faces +Z
     Pose pose = relaxedStandingPose();

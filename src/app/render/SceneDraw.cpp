@@ -1,5 +1,6 @@
 #include "render/SceneDraw.h"
 
+#include "character/Rig.h"
 #include "character/StandardCharacter.h"
 #include "render/CharacterMesh.h"
 
@@ -30,6 +31,20 @@ void push(RenderList &out, const Mesh &mesh, const Mat44 &model, Vec4 colour)
         out.opaque.push_back({&mesh, model, colour});
 }
 
+
+MeshData shapeMesh(const ShapeDef &s)
+{
+    switch (s.type) {
+    case ShapeType::Capsule:
+        return capsuleMesh(s.a, s.b, s.radius);
+    case ShapeType::Sphere:
+        return sphereMesh(s.a, s.radius);
+    case ShapeType::Box:
+        break;
+    }
+    return boxMesh(s.a, s.halfExtent);
+}
+
 } // namespace
 
 bool SceneDraw::init(const std::string &mannequinPath, std::string &error)
@@ -38,18 +53,7 @@ bool SceneDraw::init(const std::string &mannequinPath, std::string &error)
     std::array<MeshData, kNumParts> collision;
     for (int i = 0; i < kNumParts; ++i) {
         for (const ShapeDef &s : def.parts[i].shapes) {
-            MeshData d;
-            switch (s.type) {
-            case ShapeType::Capsule:
-                d = capsuleMesh(s.a, s.b, s.radius);
-                break;
-            case ShapeType::Sphere:
-                d = sphereMesh(s.a, s.radius);
-                break;
-            case ShapeType::Box:
-                d = boxMesh(s.a, s.halfExtent);
-                break;
-            }
+            MeshData d = shapeMesh(s);
             collision[i].append(d);
             mCollision[i].emplace_back(d);
         }
@@ -66,6 +70,47 @@ bool SceneDraw::init(const std::string &mannequinPath, std::string &error)
             mTrim[i].upload(mannequin.trim[i]);
     }
     return loaded;
+}
+
+SceneDraw::RigLook &SceneDraw::rigLook(const std::string &path)
+{
+    std::error_code ec;
+    auto time = std::filesystem::last_write_time(std::filesystem::path(path), ec);
+    auto &slot = mRigs[path];
+    if (slot && (ec || slot->time == time))
+        return *slot;
+    slot = std::make_unique<RigLook>();
+    slot->time = time;
+    std::shared_ptr<const CharacterDef> def = characterDefFor(path);
+    for (int i = 0; i < kNumParts; ++i)
+        for (const ShapeDef &s : def->parts[i].shapes)
+            slot->collision[i].emplace_back(shapeMesh(s));
+    Rig rig;
+    MeshData placed;
+    std::string error;
+    if (loadRig(rig, path) && loadPlacedModel(rig, placed, error)) {
+        slot->model = bindModel(rig, placed);
+        slot->hasModel = !slot->model.indices.empty();
+    }
+    return *slot;
+}
+
+const Mesh &SceneDraw::skinnedMesh(RigLook &look, const std::array<BodyXform, kNumParts> &bodies)
+{
+    skinModel(look.model, bodies, mSkinScratch);
+    if (look.used == look.skinned.size()) {
+        MeshData d{mSkinScratch, look.model.indices};
+        look.skinned.push_back(std::make_unique<Mesh>(d));
+    } else {
+        look.skinned[look.used]->updateVertices(mSkinScratch);
+    }
+    return *look.skinned[look.used++];
+}
+
+void SceneDraw::beginFrame()
+{
+    for (auto &[path, look] : mRigs)
+        look->used = 0;
 }
 
 const Mesh &SceneDraw::propMesh(const PropInstance &p)
@@ -103,6 +148,13 @@ void SceneDraw::addFrame(RenderList &out, const Scene &scene, const FrameState &
             trimBase = Vec4(trimBase.GetX(), trimBase.GetY(), trimBase.GetZ(), opt.ghostAlpha);
         }
         bool selected = int(c) == opt.selectedCharacter;
+        RigLook *look = scene.characters[c].rig.empty() ? nullptr : &rigLook(scene.characters[c].rig);
+        if (look && look->hasModel && !opt.showCollision) {
+            bool hovered = opt.hovered.kind == ObjectRef::Kind::Character && opt.hovered.index == int(c);
+            Vec4 colour = hovered ? tint(base, 0.45f, highlight) : selected && opt.ghostAlpha <= 0 ? tint(base, 0.12f, white) : base;
+            push(out, skinnedMesh(*look, frame.characters[c]), Mat44::sIdentity(), colour);
+            continue;
+        }
         for (int p = 0; p < kNumParts; ++p) {
             const BodyXform &x = frame.characters[c][p];
             Mat44 model = Mat44::sRotationTranslation(x.rot, x.pos);
@@ -115,7 +167,10 @@ void SceneDraw::addFrame(RenderList &out, const Scene &scene, const FrameState &
                     return tint(colour, 0.12f, white);
                 return colour;
             };
-            if (opt.showCollision) {
+            if (look) {
+                for (const Mesh &m : look->collision[p])
+                    push(out, m, model, shade(base));
+            } else if (opt.showCollision) {
                 for (const Mesh &m : mCollision[p])
                     push(out, m, model, shade(base));
             } else {

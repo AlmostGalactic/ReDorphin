@@ -32,6 +32,7 @@ add_library(redorphin_core STATIC
     src/core/MathUtil.cpp
     src/character/CharacterDef.cpp
     src/character/StandardCharacter.cpp
+    src/character/Rig.cpp
     src/character/Pose.cpp
     src/sim/PhysicsWorld.cpp
     src/sim/SimCharacter.cpp
@@ -110,6 +111,7 @@ if(REDORPHIN_BUILD_APP)
         src/app/FileDialog.cpp
         src/app/Theme.cpp
         src/app/render/CharacterMesh.cpp
+        src/app/render/RigModel.cpp
         src/app/render/GL.cpp
         src/app/render/Meshes.cpp
         src/app/render/Renderer.cpp

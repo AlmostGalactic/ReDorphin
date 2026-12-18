@@ -66,6 +66,13 @@ void Mesh::upload(const MeshData &data)
     mCount = GLsizei(data.indices.size());
 }
 
+void Mesh::updateVertices(const std::vector<Vertex> &vertices)
+{
+    glBindBuffer(GL_ARRAY_BUFFER, mVbo);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(vertices.size() * sizeof(Vertex)), vertices.data(), GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
 void Mesh::draw() const
 {
     if (!mVao)

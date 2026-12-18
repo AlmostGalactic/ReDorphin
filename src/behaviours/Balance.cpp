@@ -4,6 +4,7 @@
 #include "behaviours/Reflexes.h"
 #include "behaviours/Registry.h"
 #include "behaviours/Standing.h"
+#include "character/StandardCharacter.h"
 
 #include <cmath>
 
@@ -81,7 +82,7 @@ StandState StandingController::measure(const SimCharacter &ch) const
         base += (horizontal(soles[1 - freeLeg]) - base) * freeShift;
     s.target = base + comOffset * 0.15f + fwd * (pitchOffset * 0.15f) + horizontal(sway);
     if (s.bothFeetDown() && freeLeg < 0)
-        s.target += left * (0.045f * weight);
+        s.target += left * (0.045f * weight * bodyScale(ch.def()));
     s.error = s.capture - s.target;
     s.imbalance = s.error.Length();
 
@@ -93,7 +94,7 @@ StandState StandingController::measure(const SimCharacter &ch) const
     s.outside = (s.capture - (a + ab * t)).Length();
 
     float pelvisAbove = ch.pivot(Part::Pelvis).GetY() - s.ground;
-    s.upright = trunkTilt(ch) < 0.75f + stoop && pelvisAbove > 0.55f - 0.3f * stoop;
+    s.upright = trunkTilt(ch) < 0.75f + stoop && pelvisAbove > (0.55f - 0.3f * stoop) * bodyScale(ch.def());
     return s;
 }
 
@@ -116,10 +117,11 @@ void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s
         rp = slerp(ch.rotation(Part::Pelvis), rp, freeLeg >= 0 ? 0.75f : 0.4f).Normalized();
     Vec3 pelvisNow = ch.pivot(Part::Pelvis);
 
+    const float size = bodyScale(def);
     Vec3 shift = -s.error * (0.9f * feedback);
     float len = shift.Length();
-    if (len > 0.15f)
-        shift *= 0.15f / len;
+    if (len > 0.15f * size)
+        shift *= 0.15f * size / len;
 
     float ankles = 0;
     int n = 0;
@@ -177,7 +179,7 @@ void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s
     // tipping forwards and sideways away from a sideways tip; at ease the shoulders tilt back against the pelvis and the
     // chest opens on the in-breath. The head is left to the reflexes, which keep it level and
     // looking about.
-    Vec3 e = heading.Conjugated() * s.error;
+    Vec3 e = heading.Conjugated() * s.error / size;
     // Only on one leg: on both, bending at the hips shoves the pelvis the other way and feeds the
     // very error it answers.
     float flex = stanceOnly < 0 ? 0.0f : std::clamp(-e.GetZ() * 1.5f, -0.1f, 0.35f);
@@ -201,7 +203,7 @@ void balanceArms(BehaviourContext &ctx, Muscles &m, const StandingController &ct
     // worse. One arm leads and the other goes less far. Only held, so anything else using the arms
     // wins.
     Quat inv = ctrl.heading.Conjugated();
-    Vec3 e = inv * s.error;
+    Vec3 e = inv * s.error / bodyScale(ctx.ch.def());
     float lateral = std::clamp(e.GetX() * 6.0f, -1.0f, 1.0f);
     float back = std::clamp(-e.GetZ() * 6.0f, 0.0f, 1.0f);
     float ahead = std::clamp(e.GetZ() * 6.0f, 0.0f, 1.0f);
@@ -273,7 +275,7 @@ public:
         float travel = smoothstep((tau - 0.2f) / 0.7f);
         float lift = smoothstep(tau / 0.2f) * (1.0f - smoothstep((tau - 0.65f) / 0.35f));
         Vec3 sole = mFrom + (mTo - mFrom) * travel;
-        sole += Vec3(0, 0.12f * lift + 0.01f, 0);
+        sole += Vec3(0, 0.12f * bodyScale(ch.def()) * lift + 0.01f, 0);
         Vec3 ankle = sole + ctrl.heading * ankleAboveSole(ch.def());
         Limb l = legOf(mSwing);
         Quat pelvisRot = ch.rotation(Part::Pelvis);
@@ -311,14 +313,15 @@ public:
             balanceArms(ctx, m, ctrl, s, muscle(armsStrength) * 0.6f);
         }
 
+        const float size = bodyScale(ch.def());
         float miss = horizontal(soleCentre(ch, mSwing) - mTo).Length();
-        bool landed = tau >= 1.0f || (tau > 0.6f && ch.footOnGround(mSwing) && miss < 0.15f);
+        bool landed = tau >= 1.0f || (tau > 0.6f && ch.footOnGround(mSwing) && miss < 0.15f * size);
         if (!landed)
             return;
         ++steps;
         StandState after = ctrl.measure(ch);
         // Caught once the capture point is back between the feet, even in a staggered stance.
-        if (after.outside < 0.08f && horizontal(after.comVel).Length() < settleSpeed) {
+        if (after.outside < 0.08f * size && horizontal(after.comVel).Length() < settleSpeed) {
             done = true;
             return;
         }
@@ -337,27 +340,28 @@ private:
     {
         Side stanceSide = swing == Side::Left ? Side::Right : Side::Left;
         Vec3 st = soleCentre(ch, stanceSide);
-        float h = std::max(0.5f, s.com.GetY() - st.GetY());
+        const float size = bodyScale(ch.def());
+        float h = std::max(0.5f * size, s.com.GetY() - st.GetY());
         float omega = std::sqrt(kGravity / h);
         Vec3 xi = s.capture;
         Vec3 predicted = horizontal(st) + (xi - horizontal(st)) * std::exp(omega * std::max(remaining, 0.0f));
         Vec3 dir = (predicted - horizontal(st)).NormalizedOr(ctrl.heading * Vec3::sAxisZ());
         float speed = horizontal(s.comVel).Length();
-        Vec3 land = predicted + dir * (0.05f + 0.08f * speed);
+        Vec3 land = predicted + dir * (0.05f * size + 0.08f * speed);
 
         // Land outside the capture point sideways so the next step has something to push
         // against, never cross the legs, and never step further than a leg can reach.
         Vec3 left = ctrl.heading * Vec3::sAxisX();
         float side = swing == Side::Left ? 1.0f : -1.0f;
         float beyond = (land - predicted).Dot(left) * side;
-        if (beyond < 0.14f)
-            land += left * ((0.14f - beyond) * side);
+        if (beyond < 0.14f * size)
+            land += left * ((0.14f * size - beyond) * side);
         Vec3 d = horizontal(land - st);
         float out = d.Dot(left) * side;
-        if (out < 0.15f)
-            d += left * ((0.15f - out) * side);
-        if (d.Length() > 0.8f)
-            d = d.Normalized() * 0.8f;
+        if (out < 0.15f * size)
+            d += left * ((0.15f * size - out) * side);
+        if (d.Length() > 0.8f * size)
+            d = d.Normalized() * 0.8f * size;
         float ground = predictGround ? st.GetY() : groundHeight;
         return Vec3(st.GetX() + d.GetX(), ground, st.GetZ() + d.GetZ());
     }
@@ -508,7 +512,7 @@ private:
                 return;
             }
             // On one leg by choice, a step would take the leg that is busy; only when really going.
-            float limit = ctrl.freeLeg >= 0 ? std::max(threshold, 0.3f) : threshold;
+            float limit = (ctrl.freeLeg >= 0 ? std::max(threshold, 0.3f) : threshold) * bodyScale(ch.def());
             if (threshold < 0.999f && s.outside > limit) {
                 stepper.threshold = threshold;
                 stepper.begin(ch, ctrl, s);
@@ -582,7 +586,7 @@ private:
         Limb l = legOf(side);
         float t = smoothstep(mReturn / 0.35f);
         Vec3 to = mLiftedFrom + ctrl.heading * ankleAboveSole(ch.def());
-        float far = clamp01(horizontal(to - mReturnFrom).Length() / 0.15f);
+        float far = clamp01(horizontal(to - mReturnFrom).Length() / (0.15f * bodyScale(ch.def())));
         Vec3 ankle = mReturnFrom + (to - mReturnFrom) * t + Vec3(0, 0.08f * far * std::sin(kPi * t), 0);
         TwoBoneResult ik = legTo(ch, side, ankle, ctrl.heading * Vec3::sAxisZ(), 0.99f);
         Quat shank = ch.rotation(Part::Pelvis) * ik.upperLocal * ik.lowerLocal;

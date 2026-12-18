@@ -201,4 +201,9 @@ const CharacterDef &standardCharacter()
     return def;
 }
 
+float bodyScale(const CharacterDef &def)
+{
+    return def.height / standardCharacter().height;
+}
+
 } // namespace rd

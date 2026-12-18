@@ -1,6 +1,7 @@
 #include "sim/Simulator.h"
 
 #include "behaviours/BehaviourLibrary.h"
+#include "character/Rig.h"
 #include "character/StandardCharacter.h"
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
@@ -63,9 +64,8 @@ Vec3 facing(const WorldPose &w)
 
 // The time of the clip's frame most like `pose`, whichever way it faces: joint angles, how the
 // pelvis is tilted and how high it is.
-float closestFrame(const Clip &clip, const Pose &pose, float from)
+float closestFrame(const CharacterDef &def, const Clip &clip, const Pose &pose, float from)
 {
-    const CharacterDef &def = standardCharacter();
     WorldPose now = forwardKinematics(def, pose);
     float low = 1e9f;
     for (const Vec3 &p : now.pos)
@@ -131,6 +131,7 @@ void Simulator::reset(const Scene &scene)
 {
     mRunning.clear();
     mChars.clear();
+    mDefs.clear();
     mProps.clear();
     mWorld.reset();
     mFrames.clear();
@@ -146,7 +147,8 @@ void Simulator::reset(const Scene &scene)
 
     for (size_t i = 0; i < scene.characters.size(); ++i) {
         const CharacterInstance &c = scene.characters[i];
-        auto ch = std::make_unique<SimCharacter>(*mWorld, standardCharacter(), uint16_t(i + 1), scene.initialPose(int(i)),
+        mDefs.push_back(characterDefFor(c.rig));
+        auto ch = std::make_unique<SimCharacter>(*mWorld, *mDefs.back(), uint16_t(i + 1), scene.initialPose(int(i)),
                                                  c.material);
         ch->setDampingRatio(c.muscleDamping);
         if (c.velocity.LengthSq() > 0)
@@ -389,7 +391,7 @@ void Simulator::startEvent(int index)
         run.blendFrom = ch.currentPose();
         run.clipFrom = e.params.get("Clip start");
         if (e.params.flag("Match pose"))
-            run.clipFrom = closestFrame(*run.clip, run.blendFrom, run.clipFrom);
+            run.clipFrom = closestFrame(ch.def(), *run.clip, run.blendFrom, run.clipFrom);
         if (e.params.flag("Align to character")) {
             // The clip's first frame is turned to face the way the character does and moved under
             // it, its lowest joint on whatever the character's lowest joint is on.

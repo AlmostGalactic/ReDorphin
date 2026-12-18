@@ -97,6 +97,7 @@ private:
 
     Scene mScene;
     std::unique_ptr<PhysicsWorld> mWorld;
+    std::vector<std::shared_ptr<const CharacterDef>> mDefs; // outlive the characters built on them
     std::vector<std::unique_ptr<SimCharacter>> mChars;
     std::vector<JPH::BodyID> mProps;
     std::vector<SimMode> mModes;

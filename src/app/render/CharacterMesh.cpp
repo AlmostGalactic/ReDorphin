@@ -182,6 +182,25 @@ std::vector<Piece> connectedPieces(const Piece &soup)
     return pieces;
 }
 
+void smoothNormals(std::vector<Vertex> &verts, const std::vector<uint32_t> &indices)
+{
+    std::vector<Vec3> n(verts.size(), Vec3::sZero());
+    auto pos = [&](uint32_t i) { return Vec3(verts[i].pos[0], verts[i].pos[1], verts[i].pos[2]); };
+    for (size_t t = 0; t + 2 < indices.size(); t += 3) {
+        uint32_t a = indices[t], b = indices[t + 1], c = indices[t + 2];
+        Vec3 f = (pos(b) - pos(a)).Cross(pos(c) - pos(a));
+        n[a] += f;
+        n[b] += f;
+        n[c] += f;
+    }
+    for (size_t i = 0; i < verts.size(); ++i) {
+        Vec3 d = n[i].NormalizedOr(Vec3::sAxisY());
+        verts[i].normal[0] = d.GetX();
+        verts[i].normal[1] = d.GetY();
+        verts[i].normal[2] = d.GetZ();
+    }
+}
+
 bool readModel(const std::string &path, std::vector<Piece> &soups, std::string &error)
 {
     cgltf_options options{};
@@ -213,20 +232,28 @@ bool readModel(const std::string &path, std::vector<Piece> &soups, std::string &
                 else if (prim.attributes[a].type == cgltf_attribute_type_normal)
                     normals = prim.attributes[a].data;
             }
-            if (prim.type != cgltf_primitive_type_triangles || !positions || !normals || !prim.indices)
+            if (prim.type != cgltf_primitive_type_triangles || !positions)
                 continue;
             Piece soup;
             soup.trim = prim.material && prim.material->name && std::strstr(prim.material->name, "joint");
             for (cgltf_size v = 0; v < positions->count; ++v) {
-                float p[3], nrm[3];
+                float p[3], nrm[3] = {0, 0, 0};
                 cgltf_accessor_read_float(positions, v, p, 3);
-                cgltf_accessor_read_float(normals, v, nrm, 3);
+                if (normals)
+                    cgltf_accessor_read_float(normals, v, nrm, 3);
                 Vec3 wp = world * Vec3(p[0], p[1], p[2]);
                 Vec3 wn = normalMatrix.Multiply3x3(Vec3(nrm[0], nrm[1], nrm[2])).NormalizedOr(Vec3::sAxisY());
                 soup.vertices.push_back({{wp.GetX(), wp.GetY(), wp.GetZ()}, {wn.GetX(), wn.GetY(), wn.GetZ()}});
             }
-            for (cgltf_size i = 0; i < prim.indices->count; ++i)
-                soup.indices.push_back(uint32_t(cgltf_accessor_read_index(prim.indices, i)));
+            if (prim.indices) {
+                for (cgltf_size i = 0; i < prim.indices->count; ++i)
+                    soup.indices.push_back(uint32_t(cgltf_accessor_read_index(prim.indices, i)));
+            } else {
+                for (cgltf_size i = 0; i < positions->count; ++i)
+                    soup.indices.push_back(uint32_t(i));
+            }
+            if (!normals)
+                smoothNormals(soup.vertices, soup.indices);
             soups.push_back(std::move(soup));
         }
     }
@@ -274,6 +301,17 @@ bool loadMannequin(const CharacterDef &def, const std::string &path, MannequinMe
             (piece.trim ? out.trim : out.body)[idx(part)].append(mesh);
         }
     }
+    return true;
+}
+
+bool readModelMesh(const std::string &path, MeshData &out, std::string &error)
+{
+    std::vector<Piece> soups;
+    if (!readModel(path, soups, error))
+        return false;
+    out = {};
+    for (Piece &soup : soups)
+        out.append({std::move(soup.vertices), std::move(soup.indices)});
     return true;
 }
 

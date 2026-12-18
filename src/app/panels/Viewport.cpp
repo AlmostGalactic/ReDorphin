@@ -1,7 +1,7 @@
 #include "panels/Panels.h"
 
 #include "Theme.h"
-#include "character/StandardCharacter.h"
+#include "character/Rig.h"
 
 #include <imgui.h>
 
@@ -53,9 +53,10 @@ float rayBox(Vec3 o, Vec3 d, Vec3 c, Vec3 h)
 // scrubbing as well.
 bool pickFrame(const Scene &scene, const FrameState &f, Vec3 origin, Vec3 dir, ObjectRef &out)
 {
-    const CharacterDef &def = standardCharacter();
     float best = std::numeric_limits<float>::max();
-    for (size_t c = 0; c < f.characters.size(); ++c) {
+    for (size_t c = 0; c < f.characters.size() && c < scene.characters.size(); ++c) {
+        std::shared_ptr<const CharacterDef> body = characterDefFor(scene.characters[c].rig);
+        const CharacterDef &def = *body;
         for (int p = 0; p < kNumParts; ++p) {
             Quat inv = f.characters[c][p].rot.Conjugated();
             Vec3 o = inv * (origin - f.characters[c][p].pos), d = inv * dir;
@@ -122,6 +123,7 @@ void ViewportPanel::buildRenderList(const Editor &ed, SceneDraw &sceneDraw, Rend
     if (!f)
         return;
     const Scene &scene = ed.shownScene();
+    sceneDraw.beginFrame();
     SceneDrawOptions opt;
     opt.selectedCharacter = ed.selection.kind == Selection::Kind::Character ? ed.selection.index : -1;
     opt.selectedProp = ed.selection.kind == Selection::Kind::Prop ? ed.selection.index : -1;

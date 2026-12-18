@@ -4,6 +4,7 @@
 #include "anim/Clip.h"
 #include "behaviours/BehaviourLibrary.h"
 #include "behaviours/Motor.h"
+#include "character/Rig.h"
 #include "character/StandardCharacter.h"
 #include "io/BvhExport.h"
 #include "io/SceneIO.h"
@@ -57,7 +58,7 @@ int run(const Scene &scene, bool verbose, const char *bvhPath, Track *result)
             float tilt = tiltOf(parts);
             t.minPelvis = std::min(t.minPelvis, py);
             t.maxTilt = std::max(t.maxTilt, tilt);
-            if (py > 0.8f && tilt < 30.0f)
+            if (py > 0.8f * bodyScale(sim.character(int(c))->def()) && tilt < 30.0f)
                 t.uprightSeconds += dt;
             t.finalPelvis = py;
             t.finalTilt = tilt;
@@ -91,7 +92,7 @@ int run(const Scene &scene, bool verbose, const char *bvhPath, Track *result)
                 scene.frames * dt * 1000.0 / ms);
     if (bvhPath) {
         std::string err;
-        if (!exportBvh(standardCharacter(), sim.frames(), 0, scene.settings.frameRate, 0, scene.frames, bvhPath, &err))
+        if (!exportBvh(*characterDefFor(scene.characters[0].rig), sim.frames(), 0, scene.settings.frameRate, 0, scene.frames, bvhPath, &err))
             std::printf("  bvh export failed: %s\n", err.c_str());
         else
             std::printf("  wrote %s\n", bvhPath);

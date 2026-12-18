@@ -175,17 +175,20 @@ json toJson(const Scene &s)
 
     json chars = json::array();
     for (const CharacterInstance &c : s.characters) {
-        chars.push_back({{"name", c.name},
-                         {"position", vec(c.position)},
-                         {"yaw", c.yaw / kDeg},
-                         {"pose", pose(c.pose)},
-                         {"velocity", vec(c.velocity)},
-                         {"material", materialName(c.material)},
-                         {"muscleTone", c.muscleTone},
-                         {"muscleDamping", c.muscleDamping},
-                         {"startle", c.startle},
-                         {"colour", hex(c.colour)},
-                         {"trimColour", hex(c.trimColour)}});
+        json cj = {{"name", c.name},
+                   {"position", vec(c.position)},
+                   {"yaw", c.yaw / kDeg},
+                   {"pose", pose(c.pose)},
+                   {"velocity", vec(c.velocity)},
+                   {"material", materialName(c.material)},
+                   {"muscleTone", c.muscleTone},
+                   {"muscleDamping", c.muscleDamping},
+                   {"startle", c.startle},
+                   {"colour", hex(c.colour)},
+                   {"trimColour", hex(c.trimColour)}};
+        if (!c.rig.empty())
+            cj["rig"] = c.rig;
+        chars.push_back(cj);
     }
     j["characters"] = chars;
 
@@ -198,9 +201,9 @@ json toJson(const Scene &s)
                          {"rotation", quat(p.rotation)},
                          {"dynamic", p.dynamic},
                          {"mass", p.mass},
-                         {"velocity", vec(p.velocity)},
-                         {"material", materialName(p.material)},
-                         {"colour", hex(p.colour)}});
+                   {"velocity", vec(p.velocity)},
+                   {"material", materialName(p.material)},
+                   {"colour", hex(p.colour)}});
     }
     j["props"] = props;
 
@@ -252,6 +255,7 @@ Scene fromJson(const json &j)
     for (const json &cj : j.value("characters", json::array())) {
         CharacterInstance c;
         c.name = cj.value("name", c.name);
+        c.rig = cj.value("rig", std::string());
         c.position = vec(cj.value("position", json()));
         c.yaw = cj.value("yaw", 0.0f) * kDeg;
         if (cj.contains("pose"))

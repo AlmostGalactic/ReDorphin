@@ -1,7 +1,7 @@
 #include "App.h"
 
 #include "Theme.h"
-#include "character/StandardCharacter.h"
+#include "character/Rig.h"
 #include "io/BvhExport.h"
 #include "render/GL.h"
 
@@ -409,7 +409,7 @@ void App::dialogs()
             std::string err;
             if (mEditor.simulatedFrames() <= mEditor.scene.frames)
                 mEditor.status = "Wait for the simulation to finish before exporting";
-            else if (exportBvh(standardCharacter(), mEditor.sim().frames(), c, mEditor.scene.settings.frameRate, 0,
+            else if (exportBvh(*characterDefFor(mEditor.scene.characters[c].rig), mEditor.sim().frames(), c, mEditor.scene.settings.frameRate, 0,
                                mEditor.scene.frames, path, &err))
                 mEditor.status = "Exported " + path;
             else

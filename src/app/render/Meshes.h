@@ -30,6 +30,8 @@ public:
     Mesh &operator=(Mesh &&o) noexcept;
 
     void upload(const MeshData &data);
+    // New vertex positions for a mesh whose triangles stay the same.
+    void updateVertices(const std::vector<Vertex> &vertices);
     void draw() const;
     bool valid() const { return mVao != 0; }
 

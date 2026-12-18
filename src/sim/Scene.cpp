@@ -1,6 +1,6 @@
 #include "sim/Scene.h"
 
-#include "character/StandardCharacter.h"
+#include "character/Rig.h"
 
 #include <algorithm>
 
@@ -19,7 +19,8 @@ Scene Scene::makeDefault()
 Pose Scene::initialPose(int character) const
 {
     const CharacterInstance &c = characters[character];
-    const CharacterDef &def = standardCharacter();
+    std::shared_ptr<const CharacterDef> body = characterDefFor(c.rig);
+    const CharacterDef &def = *body;
     Pose p = c.pose;
     Quat yaw = Quat::sRotation(Vec3::sAxisY(), c.yaw);
     p.local[0] = (yaw * c.pose.local[0]).Normalized();

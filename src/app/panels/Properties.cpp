@@ -1,7 +1,7 @@
 #include "panels/Panels.h"
 
 #include "behaviours/BehaviourLibrary.h"
-#include "character/StandardCharacter.h"
+#include "character/Rig.h"
 
 #include <imgui.h>
 
@@ -256,7 +256,7 @@ void eventProperties(Editor &ed, int index)
                     w.pos[p] = f->characters[e.character][p].pos;
                     w.rot[p] = f->characters[e.character][p].rot;
                 }
-                e.pose = localPose(standardCharacter(), w);
+                e.pose = localPose(*characterDefFor(ed.scene.characters[e.character].rig), w);
                 ed.commit();
             }
         }
@@ -301,7 +301,7 @@ void characterProperties(Editor &ed, int index)
                 w.pos[p] = f->characters[index][p].pos;
                 w.rot[p] = f->characters[index][p].rot;
             }
-            Pose pose = localPose(standardCharacter(), w);
+            Pose pose = localPose(*characterDefFor(c.rig), w);
             Quat unyaw = Quat::sRotation(Vec3::sAxisY(), -c.yaw);
             pose.local[idx(Part::Pelvis)] = unyaw * pose.local[idx(Part::Pelvis)];
             c.pose = pose;
