@@ -794,16 +794,14 @@ public:
             mCtrl.legStiffness = legs * 0.85f;
             mCtrl.drive(ch, m, s, -1, 0.3f);
             balanceArms(ch, m, mCtrl, s, 0.35f);
-        } else {
-            mArms.groundHeight = predictGround(ch, p, p.get("Ground height"));
-            mArms.drive(ctx, m, fallDirection(ch));
+        } else if (ctx.reflexes) {
+            ctx.reflexes->ask({1.0f, -1.0f, p.get("Arms urgency"), -1.0f});
         }
     }
 
 private:
     enum class State { Waiting, Airborne, Landed } mState = State::Waiting;
     StandingController mCtrl;
-    CatchFallArms mArms;
     float mT = 0;
 };
 

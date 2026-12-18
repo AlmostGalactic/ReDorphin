@@ -18,75 +18,6 @@ Vec3 fallDirection(const SimCharacter &ch)
     return d.LengthSq() > 1e-4f ? d.Normalized() : Vec3::sZero();
 }
 
-bool isFalling(const SimCharacter &ch)
-{
-    float tilt = trunkTilt(ch);
-    float vy = ch.centreOfMassVelocity().GetY();
-    float h = ch.centreOfMass().GetY();
-    return tilt > 0.55f || (tilt > 0.3f && vy < -0.6f) || (vy < -1.5f && h > 0.4f);
-}
-
-float predictGround(const SimCharacter &ch, const ParamValues &p, float fallback)
-{
-    if (p.numbers.count("Predict ground height") && !p.flag("Predict ground height"))
-        return p.get("Ground height");
-    float best = -1e9f;
-    for (int i = 0; i < kNumParts; ++i) {
-        const ContactState &c = ch.contact(Part(i));
-        if (c.touchingEnvironment)
-            best = std::max(best, c.supportHeight);
-    }
-    return best > -1e8f ? best : fallback;
-}
-
-void CatchFallArms::drive(BehaviourContext &ctx, Muscles &m, Vec3 fallDir)
-{
-    SimCharacter &ch = ctx.ch;
-    mElapsed += ctx.dt;
-    if (fallDir.LengthSq() < 1e-4f)
-        fallDir = ch.forward();
-    Vec3 side = Vec3::sAxisY().Cross(fallDir).Normalized(); // left of the fall direction
-    Vec3 shoulders = (ch.pivot(Part::LeftUpperArm) + ch.pivot(Part::RightUpperArm)) * 0.5f;
-
-    bool handsDown = ch.contact(Part::LeftHand).touchingEnvironment || ch.contact(Part::RightHand).touchingEnvironment;
-    if (handsDown && mImpactTime < 0)
-        mImpactTime = mElapsed;
-    // Once the hands are down the arms soak up the landing and then let go, instead of reaching on
-    // underneath the body that has landed on them.
-    float give = mImpactTime < 0 ? 0.0f : clamp01((mElapsed - mImpactTime) / 0.5f);
-
-    float reachT = smoothstep(mElapsed / (speedToSeconds(armsSpeed) * 0.6f));
-    // A protective reach is braced hard, then gives once the hands are down.
-    float k = muscle(armsStrength) * 1.8f * (1.0f - give);
-    bool backwards = fallDir.Dot(ch.forward()) < -0.3f;
-    for (Side s : {Side::Left, Side::Right}) {
-        Limb l = armOf(s);
-        float sign = s == Side::Left ? 1.0f : -1.0f;
-        // Which side of the fall line this arm is on depends on which way the chest faces.
-        float facing = ch.forward().Dot(fallDir) >= -0.3f ? 1.0f : -1.0f;
-        Vec3 lateral = side * sign * facing * (0.12f + 0.35f * armsApart);
-        Vec3 target = shoulders + fallDir * (backwards ? 0.25f : 0.38f) + lateral;
-        target = Vec3(target.GetX(), std::max(groundHeight + 0.06f, shoulders.GetY() - 0.65f), target.GetZ());
-        Vec3 pole = -fallDir + Vec3(0, 0.4f, 0) + lateral * 2.0f;
-        TwoBoneResult ik = armTo(ch, s, target, pole, 0.97f);
-        if (give >= 1.0f)
-            continue;
-        const Pose &now = ch.currentPose();
-        Quat start = now.local[idx(l.upper)];
-        Quat wrist = Quat::sRotation(Vec3::sAxisZ(), sign * 0.7f);
-        Quat upper = slerp(slerp(start, ik.upperLocal, reachT), start, give);
-        Quat lower = slerp(ik.lowerLocal, now.local[idx(l.lower)], give);
-        m.drive(l.upper, upper, k);
-        m.drive(l.lower, lower, k * 0.9f);
-        m.drive(l.end, s == Side::Left ? wrist : mirrorQuat(Quat::sRotation(Vec3::sAxisZ(), 0.7f)), k * 0.4f);
-        m.drive(l.shoulderOrHip, Quat::sIdentity(), k * 0.5f);
-    }
-    // Keep the face off the floor: look up when going forwards, tuck the chin going backwards.
-    float neck = backwards ? 0.45f : -0.35f;
-    m.drive(Part::Neck, Quat::sRotation(Vec3::sAxisX(), neck * 0.5f), 0.6f);
-    m.drive(Part::Head, Quat::sRotation(Vec3::sAxisX(), neck * 0.5f), 0.6f);
-}
-
 namespace {
 
 // The reflexes already reach for an impact; catching the fall is asking them to do it readily.
@@ -109,19 +40,22 @@ public:
     {
         SimCharacter &ch = ctx.ch;
         const ParamValues &p = ctx.p;
-        if (!mTriggered) {
-            Vec3 d = fallDirection(ch);
-            if (!isFalling(ch) || d.Dot(ch.forward()) > -0.3f)
-                return;
-            mTriggered = true;
-            mStart = ctx.time;
-            Vec3 lateral = horizontal(ch.centreOfMassVelocity());
-            float side = lateral.Dot(ch.rotation(Part::Pelvis) * Vec3::sAxisX());
+        // The roll builds up as a backwards fall becomes a threat, and once begun it is seen
+        // through.
+        float threat = ctx.reflexes ? ctx.reflexes->threat() : 0.0f;
+        float backwards = clamp01((-fallDirection(ch).Dot(ch.forward()) - 0.1f) / 0.4f);
+        float urgency = p.get("Twist urgency");
+        float drive = mTwist > 0.0f ? 1.0f : smoothstep(threat * backwards * 2.0f);
+        if (mTwist <= 0.0f && drive > 0.0f) {
+            float side = horizontal(ch.centreOfMassVelocity()).Dot(ch.rotation(Part::Pelvis) * Vec3::sAxisX());
             mSign = side >= 0 ? 1.0f : -1.0f;
         }
-        float t = ctx.time - mStart;
-        float urgency = p.get("Twist urgency");
-        float twist = smoothstep(t / lerp(0.9f, 0.2f, urgency));
+        mTwist = std::min(1.0f, mTwist + drive * ctx.dt / lerp(0.9f, 0.2f, urgency));
+        if (mTwist <= 0.0f)
+            return;
+        float t = mTwist * lerp(0.9f, 0.2f, urgency);
+        float twist = smoothstep(mTwist);
+        std::array<JointDrive, kNumParts> below = ch.drives();
         float stiff = Arms == TwistArms::CatchFall ? 0.7f : p.get("Leg and torso stiffness");
         float k = 0.4f + 0.6f * stiff;
         Quat spine = Quat::sRotation(Vec3::sAxisY(), mSign * 0.3f * twist) *
@@ -141,16 +75,8 @@ public:
         m.hold(o.lower, Quat::sRotation(Vec3::sAxisX(), 0.3f), 0.4f * stiff);
 
         if constexpr (Arms == TwistArms::CatchFall) {
-            mArms.armsApart = p.get("Arms apart");
-            mArms.armsSpeed = p.get("Arms speed");
-            mArms.armsStrength = p.get("Arms strength");
-            mArms.groundHeight = predictGround(ch, p);
-            Vec3 chestFwd = horizontal(ch.rotation(Part::UpperSpine) * Vec3::sAxisZ()).NormalizedOr(ch.forward());
-            Vec3 d = fallDirection(ch);
-            // Once twisted, reach out the way the chest now faces, towards the ground.
-            Vec3 dir = (chestFwd * twist + d * (1.0f - twist)).NormalizedOr(chestFwd);
-            if (twist > 0.3f)
-                mArms.drive(ctx, m, dir);
+            if (ctx.reflexes)
+                ctx.reflexes->ask({1.0f, p.get("Arms apart"), p.get("Arms speed"), p.get("Arms strength")});
         } else if constexpr (Arms == TwistArms::CoverFace) {
             float at = smoothstep(t / speedToSeconds(p.get("Arms speed")));
             float ak = muscle(p.get("Arms strength"));
@@ -169,6 +95,7 @@ public:
                 if (isArm(Part(i)))
                     m.drive(Part(i), relaxedStandingPose().local[i], as * 0.6f);
         }
+        m.blendOver(below, kAllParts, smoothstep(mTwist * 3.0f));
     }
 
 private:
@@ -181,12 +108,10 @@ private:
         return mPose;
     }
 
-    bool mTriggered = false;
-    float mStart = 0.0f;
+    float mTwist = 0.0f;
     float mSign = 1.0f;
     bool mHavePose = false;
     Pose mPose;
-    CatchFallArms mArms;
 };
 
 std::vector<ParamDef> groundParams()
