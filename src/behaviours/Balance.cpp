@@ -352,8 +352,8 @@ public:
                 return;
             }
             if (threshold < 0.999f && s.outside > threshold) {
-                mStepper.threshold = threshold;
-                mStepper.begin(ch, ctrl, s);
+                stepper.threshold = threshold;
+                stepper.begin(ch, ctrl, s);
                 mStepping = true;
             } else {
                 mSinceStep += ctx.dt;
@@ -369,17 +369,18 @@ public:
                 return;
             }
         }
-        mStepper.update(ctx, m, ctrl);
-        if (mStepper.done) {
+        stepper.update(ctx, m, ctrl);
+        if (stepper.done) {
             mStepping = false;
             mSinceStep = 0;
-        } else if (mStepper.failed) {
+        } else if (stepper.failed) {
             mFailed = true;
         }
     }
 
+    Stepper stepper;
+
 private:
-    Stepper mStepper;
     bool mStepping = false;
     bool mFailed = false;
     float mSinceStep = 10.0f;
@@ -444,45 +445,27 @@ public:
     {
         SimCharacter &ch = ctx.ch;
         const ParamValues &p = ctx.p;
-        mStepper.maxSteps = p.integer("Maximum steps");
-        mStepper.windmill = p.flag("Apply arms windmill");
-        mStepper.squarely = p.flag("Stagger squarely");
-        mStepper.armsSpeed = p.get("Arms speed");
-        mStepper.armsStrength = p.get("Arms strength");
-        mStepper.predictGround = p.flag("Predict ground height");
-        mStepper.groundHeight = p.get("Ground height");
-        if (mStepper.failed)
-            return;
+        Stepper &st = mBal.stepper;
+        st.maxSteps = p.integer("Maximum steps");
+        st.windmill = p.flag("Apply arms windmill");
+        st.squarely = p.flag("Stagger squarely");
+        st.armsSpeed = p.get("Arms speed");
+        st.armsStrength = p.get("Arms strength");
+        st.predictGround = p.flag("Predict ground height");
+        st.groundHeight = p.get("Ground height");
         if (!mStarted) {
-            mCtrl.updateHeading(ch, ctx.dt, false);
-            StandState s = mCtrl.measure(ch);
-            if (!s.anyFootDown() || !s.upright || s.imbalance < 0.08f)
+            mBal.ctrl.updateHeading(ch, ctx.dt, false);
+            StandState s = mBal.ctrl.measure(ch);
+            if (!s.anyFootDown() || !s.upright)
                 return;
-            mStepper.threshold = 0.12f;
-            mStepper.begin(ch, mCtrl, s);
             mStarted = true;
         }
-        if (mStepper.done) {
-            // Back in balance: stand still until something knocks us off again.
-            mCtrl.updateHeading(ch, ctx.dt, false);
-            StandState s = mCtrl.measure(ch);
-            if (!s.upright)
-                return;
-            if (s.imbalance > 0.18f) {
-                mStepper.begin(ch, mCtrl, s);
-            } else {
-                mCtrl.drive(ch, m, s);
-                balanceArms(ch, m, mCtrl, s, 0.3f);
-                return;
-            }
-        }
-        mStepper.update(ctx, m, mCtrl);
+        mBal.update(ctx, m, 0.12f, true);
     }
 
 private:
     bool mStarted = false;
-    StandingController mCtrl;
-    Stepper mStepper;
+    Balancer mBal;
 };
 
 // Crouch, drive off both legs, then fly with the legs ready to land.
