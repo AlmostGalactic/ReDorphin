@@ -50,11 +50,13 @@ void CatchFallArms::drive(BehaviourContext &ctx, Muscles &m, Vec3 fallDir)
     bool handsDown = ch.contact(Part::LeftHand).touchingEnvironment || ch.contact(Part::RightHand).touchingEnvironment;
     if (handsDown && mImpactTime < 0)
         mImpactTime = mElapsed;
-    float give = mImpactTime < 0 ? 0.0f : clamp01((mElapsed - mImpactTime) / 0.35f);
+    // Once the hands are down the arms soak up the landing and then let go, instead of reaching on
+    // underneath the body that has landed on them.
+    float give = mImpactTime < 0 ? 0.0f : clamp01((mElapsed - mImpactTime) / 0.5f);
 
     float reachT = smoothstep(mElapsed / (speedToSeconds(armsSpeed) * 0.6f));
     // A protective reach is braced hard, then gives once the hands are down.
-    float k = muscle(armsStrength) * lerp(1.8f, 0.35f, give);
+    float k = muscle(armsStrength) * 1.8f * (1.0f - give);
     bool backwards = fallDir.Dot(ch.forward()) < -0.3f;
     for (Side s : {Side::Left, Side::Right}) {
         Limb l = armOf(s);
@@ -66,10 +68,15 @@ void CatchFallArms::drive(BehaviourContext &ctx, Muscles &m, Vec3 fallDir)
         target = Vec3(target.GetX(), std::max(groundHeight + 0.06f, shoulders.GetY() - 0.65f), target.GetZ());
         Vec3 pole = -fallDir + Vec3(0, 0.4f, 0) + lateral * 2.0f;
         TwoBoneResult ik = armTo(ch, s, target, pole, 0.97f);
-        Quat start = ch.currentPose().local[idx(l.upper)];
+        if (give >= 1.0f)
+            continue;
+        const Pose &now = ch.currentPose();
+        Quat start = now.local[idx(l.upper)];
         Quat wrist = Quat::sRotation(Vec3::sAxisZ(), sign * 0.7f);
-        m.drive(l.upper, slerp(start, ik.upperLocal, reachT), k);
-        m.drive(l.lower, ik.lowerLocal, k * lerp(0.9f, 0.5f, give));
+        Quat upper = slerp(slerp(start, ik.upperLocal, reachT), start, give);
+        Quat lower = slerp(ik.lowerLocal, now.local[idx(l.lower)], give);
+        m.drive(l.upper, upper, k);
+        m.drive(l.lower, lower, k * 0.9f);
         m.drive(l.end, s == Side::Left ? wrist : mirrorQuat(Quat::sRotation(Vec3::sAxisZ(), 0.7f)), k * 0.4f);
         m.drive(l.shoulderOrHip, Quat::sIdentity(), k * 0.5f);
     }
