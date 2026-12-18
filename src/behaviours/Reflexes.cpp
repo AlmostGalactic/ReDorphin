@@ -404,10 +404,14 @@ void Reflexes::driveTrunkAndLegs(SimCharacter &ch, float tone)
         set(ch, p, Quat::sRotation(Vec3::sAxisX(), 0.2f * curl), spineK, 1.0f + mThreat);
 
     float tuck = mThreat * mUnsupported;
-    float legK = tone + kAlert + 0.55f * mThreat;
+    // Going over with the feet still down, the knees give and the body sinks into the fall
+    // rather than pivoting stiff-legged about the ankles.
+    float buckle = smoothstep((mThreat - 0.3f) / 0.3f) * (1.0f - mUnsupported);
+    float legK = tone + kAlert + 0.55f * mThreat * (1.0f - 0.6f * buckle);
     for (Side side : {Side::Left, Side::Right}) {
         Limb l = legOf(side);
-        float t = tuck * (1.0f + 0.25f * mNoise[side == Side::Left ? 0 : 1].sample(mTime * 0.7f + 11.0f));
+        float t = std::max(tuck, buckle) *
+                  (1.0f + 0.25f * mNoise[side == Side::Left ? 0 : 1].sample(mTime * 0.7f + 11.0f));
         set(ch, l.upper, relaxed.local[idx(l.upper)] * Quat::sRotation(Vec3::sAxisX(), -0.75f * t), legK,
             1.0f + mThreat);
         set(ch, l.lower, relaxed.local[idx(l.lower)] * Quat::sRotation(Vec3::sAxisX(), 1.2f * t), legK,
