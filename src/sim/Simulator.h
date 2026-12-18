@@ -1,5 +1,6 @@
 #pragma once
 
+#include "anim/Clip.h"
 #include "behaviours/Behaviour.h"
 #include "behaviours/Reflexes.h"
 #include "sim/Scene.h"
@@ -69,7 +70,15 @@ private:
         int endedAt = -1; // frame the event ended on while its muscles fade out
         std::vector<JPH::Ref<JPH::Constraint>> constraints;
         Pose capturedPose;
+        // Animation events: the clip, turned and moved to where it plays.
+        std::shared_ptr<const Clip> clip;
+        Quat clipTurn = Quat::sIdentity();
+        Vec3 clipShift = Vec3::sZero();
     };
+
+    std::shared_ptr<const Clip> clip(const std::string &path);
+    // The pose an animation event has the character in, `t` seconds after it started.
+    Pose animationPose(const EventDef &e, const Running &run, float t) const;
 
     void startEvent(int index);
     void stopEvent(int index);
@@ -87,6 +96,7 @@ private:
     std::vector<SimMode> mModes;
     std::vector<Reflexes> mReflexes;
     std::map<int, Running> mRunning;
+    std::map<std::string, std::shared_ptr<const Clip>> mClips; // by path; null if it would not load
     std::vector<FrameState> mFrames;
     int mFrame = 0;
     Grab mGrab;

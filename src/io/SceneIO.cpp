@@ -226,6 +226,8 @@ json toJson(const Scene &s)
         ej["objects"] = objects;
         if (e.pose)
             ej["pose"] = pose(*e.pose);
+        if (!e.clip.empty())
+            ej["clip"] = e.clip;
         events.push_back(ej);
     }
     j["events"] = events;
@@ -296,6 +298,7 @@ Scene fromJson(const json &j)
             e.params.objects[k] = refs(v);
         if (ej.contains("pose"))
             e.pose = pose(ej["pose"]);
+        e.clip = ej.value("clip", std::string());
         s.events.push_back(e);
     }
     return s;

@@ -73,7 +73,8 @@ void addEventMenu(Editor &ed, int character, int frame, int track)
                                                          {EventKind::ActivePose, "Active pose"},
                                                          {EventKind::Constraint, "Constraint"},
                                                          {EventKind::Sever, "Sever"},
-                                                         {EventKind::Simulation, "Simulation mode"}};
+                                                         {EventKind::Simulation, "Simulation mode"},
+                                                         {EventKind::Animation, "Animation"}};
     for (auto [kind, label] : others)
         if (ImGui::MenuItem(label))
             ed.addEvent(newEvent(ed, kind, {}, character, frame, track));

@@ -5,7 +5,7 @@
 namespace rd {
 
 namespace {
-const char *kKindNames[] = {"Behaviour", "Force", "ActivePose", "Constraint", "Sever", "Simulation"};
+const char *kKindNames[] = {"Behaviour", "Force", "ActivePose", "Constraint", "Sever", "Simulation", "Animation"};
 }
 
 const char *eventKindName(EventKind k)
@@ -69,7 +69,20 @@ const std::vector<ParamDef> &eventSchema(EventKind k)
         pChoice("Simulation mode", {"Full physics", "Kinematic, then momentum", "Kinematic with collision", "Off"},
                 0),
     };
+    static const std::vector<ParamDef> animation = {
+        pFloat("Clip start", 0.0f, 600.0f, 0.0f, "Seconds into the clip to start from."),
+        pFloat("Speed", 0.05f, 4.0f, 1.0f, "Playback speed."),
+        pBool("Loop", false, "Start the clip again when it runs out, instead of holding the last frame."),
+        pBool("Align to character", true,
+              "Play the clip from where the character stands and the way it faces. Off plays it where it was "
+              "recorded."),
+        pChoice("When it ends", {"Hand over to physics", "Hold last frame"}, 0,
+                "Hand over carries the clip's momentum into the simulation. Hold keeps physics off until a "
+                "Simulation event turns it back on."),
+    };
     switch (k) {
+    case EventKind::Animation:
+        return animation;
     case EventKind::Force:
         return force;
     case EventKind::ActivePose:

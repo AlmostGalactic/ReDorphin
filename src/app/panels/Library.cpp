@@ -72,7 +72,7 @@ void drawLibrary(Editor &ed)
             const std::pair<EventKind, const char *> kinds[] = {
                 {EventKind::Force, "Force"},           {EventKind::ActivePose, "Active pose"},
                 {EventKind::Constraint, "Constraint"}, {EventKind::Sever, "Sever"},
-                {EventKind::Simulation, "Simulation mode"}};
+                {EventKind::Simulation, "Simulation mode"}, {EventKind::Animation, "Animation"}};
             for (auto [kind, label] : kinds) {
                 if (!matches(label, filter))
                     continue;

@@ -49,6 +49,7 @@ add_library(redorphin_core STATIC
     src/behaviours/Falling.cpp
     src/behaviours/Effects.cpp
     src/io/SceneIO.cpp
+    src/anim/Clip.cpp
     src/io/BvhExport.cpp
 )
 target_include_directories(redorphin_core PUBLIC src)

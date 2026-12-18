@@ -212,6 +212,22 @@ void Simulator::driveCharacters(float dt, float frameTime, std::vector<DebugShap
     for (size_t c = 0; c < mChars.size(); ++c) {
         SimCharacter &ch = *mChars[c];
         bool full = mModes[c] == SimMode::Full;
+        if (!full) {
+            // The latest animation playing on the character moves it; physics only pushes others.
+            const EventDef *anim = nullptr;
+            const Running *animRun = nullptr;
+            for (int i : order) {
+                const EventDef &e = mScene.events[i];
+                const Running &run = mRunning[i];
+                if (e.kind == EventKind::Animation && e.character == int(c) && run.clip && run.endedAt < 0 &&
+                    (!anim || e.start >= anim->start)) {
+                    anim = &e;
+                    animRun = &run;
+                }
+            }
+            if (anim)
+                ch.moveKinematic(animationPose(*anim, *animRun, float(mFrame - anim->start) / fps + frameTime + dt), dt);
+        }
         if (full) {
             ch.resetDrives();
             bool engaged = false;
@@ -322,10 +338,51 @@ void Simulator::startEvent(int index)
     case EventKind::Simulation:
         applySimMode(e.character, SimMode(e.params.integer("Simulation mode")));
         break;
+    case EventKind::Animation: {
+        run.clip = clip(e.clip);
+        if (!run.clip)
+            break;
+        if (e.params.flag("Align to character")) {
+            // The clip's first frame is turned to face the way the character does and moved under
+            // it, feet on whatever it stands on.
+            WorldPose first = forwardKinematics(ch.def(), animationPose(e, run, 0.0f));
+            Vec3 theirs = first.rot[0] * Vec3::sAxisZ(), ours = ch.forward();
+            float turn = std::atan2(ours.GetX(), ours.GetZ()) - std::atan2(theirs.GetX(), theirs.GetZ());
+            run.clipTurn = Quat::sRotation(Vec3::sAxisY(), turn);
+            Vec3 at = run.clipTurn * first.pos[0];
+            Vec3 here = ch.pivot(Part::Pelvis);
+            float ankles = std::min(ch.pivot(Part::LeftFoot).GetY(), ch.pivot(Part::RightFoot).GetY());
+            float clipAnkles = std::min(first.pos[idx(Part::LeftFoot)].GetY(), first.pos[idx(Part::RightFoot)].GetY());
+            run.clipShift = Vec3(here.GetX() - at.GetX(), ankles - clipAnkles, here.GetZ() - at.GetZ());
+        }
+        applySimMode(e.character, SimMode::CollisionOnly);
+        break;
+    }
     default:
         break;
     }
     mRunning[index] = std::move(run);
+}
+
+std::shared_ptr<const Clip> Simulator::clip(const std::string &path)
+{
+    if (path.empty())
+        return nullptr;
+    auto it = mClips.find(path);
+    if (it != mClips.end())
+        return it->second;
+    auto c = std::make_shared<Clip>();
+    std::shared_ptr<const Clip> loaded = loadBvhClip(standardCharacter(), path, *c) ? c : nullptr;
+    mClips[path] = loaded;
+    return loaded;
+}
+
+Pose Simulator::animationPose(const EventDef &e, const Running &run, float t) const
+{
+    Pose p = run.clip->sample(e.params.get("Clip start") + t * e.params.get("Speed", 1.0f), e.params.flag("Loop"));
+    p.rootPos = run.clipTurn * p.rootPos + run.clipShift;
+    p.local[0] = (run.clipTurn * p.local[0]).Normalized();
+    return p;
 }
 
 void Simulator::stopEvent(int index)
@@ -334,6 +391,18 @@ void Simulator::stopEvent(int index)
     if (it == mRunning.end())
         return;
     const EventDef &e = mScene.events[index];
+    // An animation that runs out hands the body to physics, unless asked to hold or another clip
+    // carries on.
+    if (e.kind == EventKind::Animation && it->second.clip && e.params.integer("When it ends") == 0 &&
+        e.character < int(mChars.size()) && mModes[e.character] != SimMode::Full) {
+        bool more = false;
+        for (int i = 0; i < int(mScene.events.size()); ++i) {
+            const EventDef &o = mScene.events[i];
+            more |= i != index && o.kind == EventKind::Animation && o.character == e.character && o.activeAt(mFrame);
+        }
+        if (!more)
+            applySimMode(e.character, SimMode::Full);
+    }
     if (it->second.behaviour && e.character < int(mChars.size())) {
         BehaviourContext ctx{*mChars[e.character], *this, e.params, kAllParts, e.character};
         it->second.behaviour->stop(ctx);

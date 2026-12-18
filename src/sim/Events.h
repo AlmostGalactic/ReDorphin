@@ -7,7 +7,7 @@
 
 namespace rd {
 
-enum class EventKind { Behaviour, Force, ActivePose, Constraint, Sever, Simulation, Count };
+enum class EventKind { Behaviour, Force, ActivePose, Constraint, Sever, Simulation, Animation, Count };
 
 const char *eventKindName(EventKind k);
 bool eventKindFromName(const std::string &s, EventKind &out);
@@ -29,6 +29,7 @@ struct EventDef {
     ParamValues params;
     ObjectList targets;    // mass objects; empty means the whole character for behaviours
     std::optional<Pose> pose; // active pose events
+    std::string clip;         // animation file, for animation events
 
     bool activeAt(int frame) const { return enabled && frame >= start && frame <= end; }
 };

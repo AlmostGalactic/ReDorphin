@@ -1,6 +1,7 @@
 // Headless runner: simulates scenes, prints diagnostics and exports animation. Also holds the
 // scenarios used to tune and regression-test the behaviours.
 
+#include "anim/Clip.h"
 #include "behaviours/BehaviourLibrary.h"
 #include "behaviours/Motor.h"
 #include "character/StandardCharacter.h"
@@ -281,6 +282,24 @@ int main(int argc, char **argv)
     if (cmd == "behaviours") {
         for (const BehaviourInfo &b : behaviourLibrary())
             std::printf("%-34s %-28s %zu variables\n", b.name.c_str(), categoryName(b.category), b.params.size());
+        return 0;
+    }
+    if (cmd == "clip" && argc >= 3) {
+        Clip clip;
+        std::string err;
+        if (!loadBvhClip(standardCharacter(), argv[2], clip, &err)) {
+            std::printf("%s\n", err.c_str());
+            return 1;
+        }
+        std::printf("%zu frames at %.1f fps, %.2f s\n", clip.frames.size(), 1.0f / clip.frameTime, clip.duration());
+        const CharacterDef &def = standardCharacter();
+        for (size_t f : {size_t(0), clip.frames.size() / 2, clip.frames.size() - 1}) {
+            WorldPose w = forwardKinematics(def, clip.frames[f]);
+            Vec3 r = w.pos[0], l = w.pos[idx(Part::LeftFoot)], rf = w.pos[idx(Part::RightFoot)];
+            Vec3 h = w.pointOn(def, Part::Head, def.part(Part::Head).pivot + def.headTopOffset);
+            std::printf("  frame %zu: pelvis (%.2f %.2f %.2f) ankles %.2f %.2f head top %.2f\n", f, r.GetX(), r.GetY(),
+                        r.GetZ(), l.GetY(), rf.GetY(), h.GetY());
+        }
         return 0;
     }
     if (cmd == "run" && argc >= 3) {

@@ -226,12 +226,19 @@ void eventProperties(Editor &ed, int index)
         e.track = trackNo - 1;
     track(ed);
 
+    if (e.kind == EventKind::Animation) {
+        ImGui::SeparatorText("Clip");
+        inputString("File", e.clip);
+        track(ed);
+        help("A BVH file. Its skeleton is matched to the character by joint names.");
+    }
+
     ImGui::SeparatorText("Parameters");
     const std::vector<ParamDef> &defs = info ? info->params : eventSchema(e.kind);
     for (const ParamDef &d : defs)
         paramWidget(ed, d, e.params);
 
-    if (e.kind != EventKind::Simulation) {
+    if (e.kind != EventKind::Simulation && e.kind != EventKind::Animation) {
         ImGui::SeparatorText("Targets");
         const char *tip = e.kind == EventKind::Behaviour
                               ? "Limit the behaviour to these parts. Empty means the whole character."
