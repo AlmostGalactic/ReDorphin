@@ -189,9 +189,12 @@ public:
             Vec3 aim = landing(ch, ctrl, s, mSwing, (1.0f - tau) * mDuration);
             mTo = mTo + (aim - mTo) * 0.3f;
         }
-        float travel = smoothstep(clamp01(tau * 1.35f));
+        // Lift first, then carry the foot over, then put it down. Moving a foot that still
+        // carries weight drags it and twists the pelvis instead.
+        float travel = smoothstep((tau - 0.2f) / 0.7f);
+        float lift = smoothstep(tau / 0.2f) * (1.0f - smoothstep((tau - 0.65f) / 0.35f));
         Vec3 sole = mFrom + (mTo - mFrom) * travel;
-        sole += Vec3(0, 0.12f * std::sin(kPi * std::min(tau * 1.15f, 1.0f)) + 0.01f, 0);
+        sole += Vec3(0, 0.12f * lift + 0.01f, 0);
         Vec3 ankle = sole + ctrl.heading * ankleAboveSole(ch.def());
         Limb l = legOf(mSwing);
         Quat pelvisRot = ch.rotation(Part::Pelvis);
@@ -221,8 +224,7 @@ public:
         }
 
         float miss = horizontal(soleCentre(ch, mSwing) - mTo).Length();
-        bool landed = tau >= 1.0f || (tau > 0.6f && ch.footOnGround(mSwing) && miss < 0.15f) ||
-                      (tau > 0.85f && ch.footOnGround(mSwing));
+        bool landed = tau >= 1.0f || (tau > 0.6f && ch.footOnGround(mSwing) && miss < 0.15f);
         if (!landed)
             return;
         ++steps;
@@ -296,7 +298,7 @@ private:
         mStance = swing == Side::Left ? Side::Right : Side::Left;
         mPhase = 0;
         float dist = horizontal(mTo - mFrom).Length();
-        mDuration = 0.24f + 0.12f * clamp01(dist / 0.6f);
+        mDuration = 0.24f + 0.2f * clamp01(dist / 0.6f);
     }
 
     Side mSwing = Side::Left;
