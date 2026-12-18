@@ -6,6 +6,15 @@
 
 namespace rd {
 
+// What the behaviours running on top ask of the reflexes. Each step's requests are used on the
+// next step and then cleared, so they go away with the behaviour. Negative means no preference.
+struct ReflexGoals {
+    float protect = 0.0f; // how readily the arms go out to meet an impact
+    float armsApart = -1.0f;
+    float armsSpeed = -1.0f;
+    float armsStrength = -1.0f;
+};
+
 // The always-on layer under every behaviour. It senses the body with a short neural delay and
 // drives the resting muscles from how threatened the character is, so a character that nothing
 // else is driving still rights its head, braces, curls and reaches for whatever it is about to
@@ -14,6 +23,8 @@ class Reflexes {
 public:
     void reset(uint32_t seed);
     void update(SimCharacter &ch, PhysicsWorld &world, float tone, float dt);
+    // Several behaviours may ask at once; the most insistent request wins.
+    void ask(const ReflexGoals &g);
 
     // 0 = calm, 1 = about to hit something hard. Both are as the character perceives them.
     float threat() const { return mThreat; }
@@ -43,6 +54,8 @@ private:
 
     float mTime = 0;
     std::deque<Sensed> mHistory;
+    ReflexGoals mGoals;
+    ReflexGoals mActive;
 
     float mThreat = 0;
     float mImpact = 0;

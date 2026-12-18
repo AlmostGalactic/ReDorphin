@@ -1,6 +1,7 @@
 #include "behaviours/Falling.h"
 #include "behaviours/Motor.h"
 #include "behaviours/Oscillators.h"
+#include "behaviours/Reflexes.h"
 #include "behaviours/Registry.h"
 #include "behaviours/Standing.h"
 
@@ -426,39 +427,14 @@ public:
     Stepper stepper;
 
 private:
-    // Once balance is lost the legs give way and the hands go out towards the fall, rather than
-    // the body toppling stiff as a plank. The legs and trunk are only held, so a fall behaviour
-    // layered on top takes them over.
-    void giveWay(BehaviourContext &ctx, Muscles &m)
+    // Once balance is lost the fall is left to the reflexes, which buckle the legs and put the
+    // hands out.
+    void giveWay(BehaviourContext &ctx, Muscles &)
     {
-        SimCharacter &ch = ctx.ch;
-        mFallen += ctx.dt;
-        // Down on the ground, it lets go back to plain muscle tone.
-        float settle = smoothstep((mFallen - 1.0f) / 0.8f);
-        if (settle < 1.0f) {
-            float k = lerp(0.45f, 0.15f, smoothstep(mFallen / 0.8f)) * (1.0f - settle);
-            for (Side side : {Side::Left, Side::Right}) {
-                Limb l = legOf(side);
-                m.hold(l.upper, Quat::sRotation(Vec3::sAxisX(), -0.7f), k);
-                m.hold(l.lower, Quat::sRotation(Vec3::sAxisX(), 1.2f), k);
-                m.hold(l.end, Quat::sIdentity(), k * 0.6f);
-            }
-            for (Part p : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
-                m.hold(p, Quat::sRotation(Vec3::sAxisX(), 0.12f), k);
-        }
-        Vec3 d = fallDirection(ch);
-        if (d.LengthSq() > 0.5f && ch.centreOfMass().GetY() > 0.45f)
-            mFallDir = d;
-        if (settle < 1.0f) {
-            mCatch.armsStrength = 0.5f * (1.0f - settle);
-            mCatch.groundHeight = ctrl.measure(ch).ground;
-            mCatch.drive(ctx, m, mFallDir);
-        }
+        if (ctx.reflexes)
+            ctx.reflexes->ask({0.8f, -1.0f, -1.0f, 0.5f});
     }
 
-    float mFallen = 0.0f;
-    Vec3 mFallDir = Vec3::sZero();
-    CatchFallArms mCatch;
     bool mStepping = false;
     bool mFailed = false;
     float mSinceStep = 10.0f;

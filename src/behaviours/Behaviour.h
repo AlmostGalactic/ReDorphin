@@ -9,6 +9,7 @@
 namespace rd {
 
 class PhysicsWorld;
+class Reflexes;
 
 using PartMask = uint32_t;
 constexpr PartMask kAllParts = (1u << kNumParts) - 1;
@@ -51,6 +52,7 @@ struct BehaviourContext {
     float time = 0.0f;     // seconds since the event started
     float duration = 0.0f; // event length in seconds
     std::vector<DebugShape> *debug = nullptr;
+    Reflexes *reflexes = nullptr;
 
     void draw(const DebugShape &s) const
     {

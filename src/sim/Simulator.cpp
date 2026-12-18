@@ -229,7 +229,7 @@ void Simulator::driveCharacters(float dt, float frameTime, std::vector<DebugShap
             Muscles m(ch, maskFromTargets(e));
             if (e.kind == EventKind::Behaviour && run.behaviour) {
                 BehaviourContext ctx{ch, *this, e.params, maskFromTargets(e), int(c), dt, t,
-                                     float(e.end - e.start) / fps, &debug};
+                                     float(e.end - e.start) / fps, &debug, &mReflexes[c]};
                 if (!run.started) {
                     run.behaviour->start(ctx);
                     run.started = true;

@@ -54,6 +54,15 @@ void Reflexes::reset(uint32_t seed)
     mHandLoad[0] = mHandLoad[1] = 0;
     mHaveImpact = false;
     mTimeToImpact = 1e9f;
+    mGoals = mActive = ReflexGoals{};
+}
+
+void Reflexes::ask(const ReflexGoals &g)
+{
+    mGoals.protect = std::max(mGoals.protect, g.protect);
+    mGoals.armsApart = std::max(mGoals.armsApart, g.armsApart);
+    mGoals.armsSpeed = std::max(mGoals.armsSpeed, g.armsSpeed);
+    mGoals.armsStrength = std::max(mGoals.armsStrength, g.armsStrength);
 }
 
 Reflexes::Sensed Reflexes::sense(const SimCharacter &ch) const
@@ -127,6 +136,8 @@ float Reflexes::predictImpact(const SimCharacter &ch, PhysicsWorld &world, const
 void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, float dt)
 {
     mTime += dt;
+    mActive = mGoals;
+    mGoals = ReflexGoals{};
     mHistory.push_back(sense(ch));
     while (mHistory.size() > 2 && mHistory[1].time <= mTime - mLatency)
         mHistory.pop_front();
@@ -203,14 +214,22 @@ void Reflexes::driveArms(SimCharacter &ch, float tone)
     if (lateral.Dot(leftOfBody) < 0)
         lateral = -lateral;
 
+    // Anyone reaches out a little for a hard fall; a behaviour asking for protection makes the
+    // arms go sooner and further.
+    float protect = std::max(0.6f, mActive.protect);
+    float gain = (1.2f + 1.4f * protect) * (mActive.armsSpeed >= 0 ? lerp(0.7f, 1.3f, mActive.armsSpeed) : 1.0f);
+    float lag = mArmLag * (mActive.armsSpeed >= 0 ? 1.0f - 0.7f * mActive.armsSpeed : 1.0f);
+    float spread = mActive.armsApart >= 0 ? 0.08f + 0.3f * mActive.armsApart : mSpread;
+    float strength = mActive.armsStrength >= 0 ? lerp(0.5f, 1.5f, mActive.armsStrength) : 1.0f;
+
     for (Side side : {Side::Left, Side::Right}) {
         int si = side == Side::Left ? 0 : 1;
         Limb l = armOf(side);
         float sign = side == Side::Left ? 1.0f : -1.0f;
-        float urge = mHaveImpact ? mImpact - (si == mLeadArm ? 0.0f : mArmLag) : 0.0f;
-        float w = smoothstep(urge * 1.8f);
+        float urge = mHaveImpact ? mImpact - (si == mLeadArm ? 0.0f : lag) : 0.0f;
+        float w = smoothstep(urge * gain);
         float give = 1.0f - 0.65f * mHandLoad[si];
-        float k = (tone + 0.25f * mThreat + (0.2f + 0.7f * mImpact) * w) * give;
+        float k = (tone + 0.25f * mThreat + (0.2f + 0.7f * mImpact) * w * strength) * give;
         float damping = 1.0f + mThreat;
         if (w <= 0.0f)
             continue;
@@ -219,7 +238,7 @@ void Reflexes::driveArms(SimCharacter &ch, float tone)
         Vec3 wobble = Vec3(mNoise[si * 2].sample(mTime * 1.3f), mNoise[si * 2 + 1].sample(mTime * 1.3f),
                            mNoise[3 - si].sample(mTime * 1.1f + 5.0f)) *
                       (0.07f * mThreat);
-        Vec3 target = mImpactPoint + mImpactNormal * 0.05f + lateral * (sign * mSpread) + wobble;
+        Vec3 target = mImpactPoint + mImpactNormal * 0.05f + lateral * (sign * spread) + wobble;
         Vec3 reach = target - shoulder;
         if (reach.Length() > 0.62f)
             target = shoulder + reach.Normalized() * 0.62f;

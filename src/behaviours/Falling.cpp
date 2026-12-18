@@ -1,6 +1,7 @@
 #include "behaviours/Falling.h"
 
 #include "behaviours/Motor.h"
+#include "behaviours/Reflexes.h"
 #include "behaviours/Registry.h"
 
 #include <cmath>
@@ -88,36 +89,14 @@ void CatchFallArms::drive(BehaviourContext &ctx, Muscles &m, Vec3 fallDir)
 
 namespace {
 
+// The reflexes already reach for an impact; catching the fall is asking them to do it readily.
 class CatchFall : public Behaviour {
 public:
-    void update(BehaviourContext &ctx, Muscles &m) override
+    void update(BehaviourContext &ctx, Muscles &) override
     {
-        SimCharacter &ch = ctx.ch;
-        if (!mTriggered) {
-            if (!isFalling(ch))
-                return;
-            mTriggered = true;
-            mDir = fallDirection(ch);
-        }
-        Vec3 d = fallDirection(ch);
-        if (d.LengthSq() > 0.5f && ch.centreOfMass().GetY() > 0.45f)
-            mDir = d;
-        mArms.armsApart = ctx.p.get("Arms apart");
-        mArms.armsSpeed = ctx.p.get("Arms speed");
-        mArms.armsStrength = ctx.p.get("Arms strength");
-        mArms.groundHeight = predictGround(ch, ctx.p);
-        mArms.drive(ctx, m, mDir);
-        for (Part p : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
-            m.hold(p, Quat::sIdentity(), 0.35f);
-        for (int i = 0; i < kNumParts; ++i)
-            if (isLeg(Part(i)))
-                m.hold(Part(i), relaxedStandingPose().local[i], 0.25f);
+        if (ctx.reflexes)
+            ctx.reflexes->ask({1.0f, ctx.p.get("Arms apart"), ctx.p.get("Arms speed"), ctx.p.get("Arms strength")});
     }
-
-private:
-    bool mTriggered = false;
-    Vec3 mDir = Vec3::sZero();
-    CatchFallArms mArms;
 };
 
 enum class TwistArms { CatchFall, CoverFace, Passive };
