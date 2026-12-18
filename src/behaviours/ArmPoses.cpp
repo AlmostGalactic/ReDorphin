@@ -1,4 +1,5 @@
 #include "behaviours/Motor.h"
+#include "behaviours/Reflexes.h"
 #include "behaviours/Registry.h"
 
 #include <Jolt/Physics/Body/BodyInterface.h>
@@ -198,6 +199,92 @@ private:
     bool mHad = false;
 };
 
+// How the body helps the arms to something out of their reach: tipping forward from the hips,
+// bending the knees and turning the shoulders towards it. Picked as the least of each that still
+// brings the hands within reach, worked out from where the feet are rather than where the body
+// already is, so it cannot chase itself.
+class BodyReach {
+public:
+    void update(BehaviourContext &ctx, Muscles &m, const Vec3 *targets[2], float weight)
+    {
+        SimCharacter &ch = ctx.ch;
+        const CharacterDef &def = ch.def();
+        // Measured from the way the body faced when the reach began: twisting the shoulders turns
+        // the pelvis back a little, and following it would chase the target round.
+        if (!mHasHeading) {
+            mHeading = ch.heading();
+            mHasHeading = true;
+        }
+        Quat heading = mHeading;
+        Vec3 feet = (soleCentre(ch, Side::Left) + soleCentre(ch, Side::Right)) * 0.5f;
+        Vec3 hipMid = (def.part(Part::LeftUpperLeg).pivot + def.part(Part::RightUpperLeg).pivot) * 0.5f;
+        float hipRest = hipMid.GetY() - restSoleCentre(def, Side::Left).GetY();
+        float legLen = (def.part(Part::LeftUpperLeg).pivot - def.part(Part::LeftFoot).pivot).Length();
+
+        // Which way to lean: towards the targets, seen from over the feet.
+        Vec3 local[2];
+        Vec3 sum = Vec3::sZero();
+        for (int i = 0; i < 2; ++i)
+            if (targets[i]) {
+                local[i] = heading.Conjugated() * (*targets[i] - feet);
+                sum += local[i];
+            }
+        float dirYaw = std::clamp(std::atan2(sum.GetX(), std::max(sum.GetZ(), 0.0f) + 0.05f), -1.6f, 1.6f);
+        Vec3 dir(std::sin(dirYaw), 0, std::cos(dirYaw));
+        Vec3 axis(dir.GetZ(), 0, -dir.GetX());
+        float twist = 0.5f * std::clamp(dirYaw, -1.2f, 1.2f);
+
+        float bestCost = 1e30f, stoop = 0, squat = 0;
+        for (int a = 0; a <= 12; ++a) {
+            for (int b = 0; b <= 4; ++b) {
+                float th = 0.1f * float(a), q = 0.25f * float(b);
+                Vec3 hip = Vec3(0, hipRest - q * 0.185f * legLen, 0) - dir * (0.22f * std::sin(th));
+                Quat body = Quat::sRotation(axis, 1.5f * th) * Quat::sRotation(Vec3::sAxisY(), twist);
+                float cost = 0.4f * th * th + 0.3f * q * q;
+                for (Side side : {Side::Left, Side::Right}) {
+                    if (!targets[int(side)])
+                        continue;
+                    Limb l = armOf(side);
+                    Vec3 shoulder = hip + body * (def.part(l.upper).pivot - hipMid);
+                    float arm = (def.part(l.upper).pivot - def.part(l.end).pivot).Length() + 0.12f;
+                    float over = std::max(0.0f, (local[int(side)] - shoulder).Length() - arm);
+                    cost += 300.0f * over * over + 5.0f * over;
+                }
+                if (cost < bestCost) {
+                    bestCost = cost;
+                    stoop = th;
+                    squat = q;
+                }
+            }
+        }
+        float rate = clamp01(ctx.dt * 5.0f);
+        mStoop += (stoop * weight - mStoop) * rate;
+        mSquat += (squat * weight - mSquat) * rate;
+        mTwist += (twist * weight - mTwist) * rate;
+        if (ctx.reflexes) {
+            ReflexGoals g;
+            g.stoop = mStoop;
+            g.stoopYaw = dirYaw;
+            g.squat = mSquat;
+            ctx.reflexes->ask(g);
+        }
+        // The spine curls on top of the hips, half as much again, towards the target, and turns
+        // the shoulders round to it.
+        float side = dirYaw - mTwist;
+        Vec3 bendAxis(std::cos(side), 0, -std::sin(side));
+        const Part spine[3] = {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine};
+        const float flex[3] = {0.2f, 0.15f, 0.15f};
+        for (int i = 0; i < 3; ++i)
+            m.drive(spine[i], Quat::sRotation(Vec3::sAxisY(), mTwist / 3.0f) * Quat::sRotation(bendAxis, mStoop * flex[i]),
+                    0.4f + 0.4f * weight);
+    }
+
+private:
+    Quat mHeading = Quat::sIdentity();
+    bool mHasHeading = false;
+    float mStoop = 0, mSquat = 0, mTwist = 0;
+};
+
 class HandsReachAndLookAt : public Behaviour {
 public:
     void start(BehaviourContext &ctx) override { mTween.capture(ctx.ch); }
@@ -209,6 +296,8 @@ public:
         m.holdPose(mTween.start(), legsMask() | maskOf({Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine}),
                    p.get("Leg and torso stiffness"));
 
+        const Vec3 *reaching[2] = {nullptr, nullptr};
+        float bodyWeight = 0.0f;
         for (Side s : {Side::Left, Side::Right}) {
             std::string pre = s == Side::Left ? "Left hand " : "Right hand ";
             Tracker &tr = mHands[int(s)];
@@ -227,6 +316,8 @@ public:
             float blend = p.get(pre + "blend");
             float ramp = blend > 0 ? clamp01(tt / blend) : 1.0f;
             float t = smoothstep(tt / speedToSeconds(p.get(pre + "speed")));
+            reaching[int(s)] = &tr.pos;
+            bodyWeight = std::max(bodyWeight, ramp * t);
 
             // Ease the commanded wrist position towards the target; "slowdown" softens the end. It
             // swings round the shoulder and stays drawn in until it lines up, so the hand arrives
@@ -271,6 +362,8 @@ public:
             m.drive(l.shoulderOrHip, Quat::sIdentity(), k * 0.5f);
         }
 
+        if (reaching[0] || reaching[1])
+            mBody.update(ctx, m, reaching, bodyWeight);
         lookAt(ctx, m);
     }
 
@@ -309,6 +402,7 @@ private:
     }
 
     Tween mTween;
+    BodyReach mBody;
     Tracker mHands[2];
     Tracker mHead;
     Vec3 mCommand[2] = {Vec3::sZero(), Vec3::sZero()};

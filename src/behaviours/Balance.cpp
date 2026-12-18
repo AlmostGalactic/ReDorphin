@@ -90,7 +90,7 @@ StandState StandingController::measure(const SimCharacter &ch) const
     s.outside = (s.capture - (a + ab * t)).Length();
 
     float pelvisAbove = ch.pivot(Part::Pelvis).GetY() - s.ground;
-    s.upright = trunkTilt(ch) < 0.75f && pelvisAbove > 0.55f;
+    s.upright = trunkTilt(ch) < 0.75f + stoop && pelvisAbove > 0.55f - 0.3f * stoop;
     return s;
 }
 
@@ -99,7 +99,8 @@ void StandingController::drive(SimCharacter &ch, Muscles &m, const StandState &s
     const CharacterDef &def = ch.def();
     // The pelvis drops on the side of the leg not carrying the weight.
     float roll = stanceOnly < 0 ? 0.1f * weight : 0.0f;
-    Quat rp = (heading * Quat::sRotation(Vec3::sAxisZ(), roll) * Quat::sRotation(Vec3::sAxisX(), lean)).Normalized();
+    Quat rp = (heading * Quat::sRotation(Vec3::sAxisZ(), roll) * Quat::sRotation(Vec3::sAxisX(), lean) *
+               Quat::sRotation(Vec3(std::cos(stoopYaw), 0, -std::sin(stoopYaw)), stoop)).Normalized();
     // On one leg, solve against a pelvis between where it is and where it should be. Solving
     // against the ideal pelvis alone swings the planted leg by the whole trunk error and kicks
     // the foot off the ground instead of righting the trunk.
@@ -446,6 +447,15 @@ private:
         ctrl.sway = idle.sway * settled;
         ctrl.weight = idle.weight * settled;
         ctrl.breath = idle.breath;
+        if (ctx.reflexes) {
+            const ReflexGoals &g = ctx.reflexes->goals();
+            float rate = clamp01(ctx.dt * 6.0f);
+            mStoop += (g.stoop - mStoop) * rate;
+            mSquat += (g.squat - mSquat) * rate;
+            mStoopYaw = g.stoopYaw;
+        }
+        ctrl.stoop = mStepping ? 0.0f : mStoop;
+        ctrl.stoopYaw = mStoopYaw;
         StandState s = ctrl.measure(ch);
         grace = std::max(0.0f, grace - ctx.dt);
         // A moment with both feet off the ground, a hop or a scuffed step, is not a fall.
@@ -463,7 +473,7 @@ private:
                 mSinceStep += ctx.dt;
                 // Straighten up slowly after a stumble rather than springing back to full height.
                 float height = ctrl.pelvisHeight;
-                ctrl.pelvisHeight = std::min(height, lerp(0.7f, 1.0f, smoothstep(mSinceStep / 1.5f)));
+                ctrl.pelvisHeight = std::min({height, lerp(0.7f, 1.0f, smoothstep(mSinceStep / 1.5f)), 1.0f - mSquat});
                 ctrl.drive(ch, m, s);
                 ctrl.pelvisHeight = height;
                 if (arms)
@@ -499,6 +509,9 @@ private:
     float mSinceStep = 10.0f;
     float mAirborne = 0.0f;
     float mSteady = 0.0f;
+    float mStoop = 0.0f;
+    float mSquat = 0.0f;
+    float mStoopYaw = 0.0f;
 };
 
 class Balance : public Behaviour {

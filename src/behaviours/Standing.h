@@ -45,6 +45,11 @@ public:
     Vec3 sway = Vec3::sZero();
     float weight = 0.0f;
     float breath = 0.0f;
+    // Bending to reach something low or far: the trunk tipped from the hips, in radians, towards
+    // `stoopYaw` from straight ahead. The balance moves the hips back to keep the weight over the
+    // feet.
+    float stoop = 0.0f;
+    float stoopYaw = 0.0f;
 
     StandState measure(const SimCharacter &ch) const;
 

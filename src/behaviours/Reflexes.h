@@ -13,6 +13,11 @@ struct ReflexGoals {
     float armsApart = -1.0f;
     float armsSpeed = -1.0f;
     float armsStrength = -1.0f;
+    // A reach beyond the arms: how far the trunk tips from the hips, in radians, which way from
+    // straight ahead, and how far the knees bend, 0..1.
+    float stoop = 0.0f;
+    float stoopYaw = 0.0f;
+    float squat = 0.0f;
 };
 
 // The always-on layer under every behaviour. It senses the body with a short neural delay and
@@ -38,6 +43,7 @@ public:
     int leadArm() const { return mLeadArm; } // the arm that goes out first, 0 = left
     // The flinch at a sudden jolt, 0..1. Behaviours holding the arms give them over to it.
     float startle() const { return mStartle; }
+    const ReflexGoals &goals() const { return mActive; }
     float startleGain = 0.5f;
 
     // The small restless movement of someone standing at ease, for a behaviour holding the body

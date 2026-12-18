@@ -82,6 +82,11 @@ void Reflexes::ask(const ReflexGoals &g)
     mGoals.armsApart = std::max(mGoals.armsApart, g.armsApart);
     mGoals.armsSpeed = std::max(mGoals.armsSpeed, g.armsSpeed);
     mGoals.armsStrength = std::max(mGoals.armsStrength, g.armsStrength);
+    if (g.stoop > mGoals.stoop) {
+        mGoals.stoop = g.stoop;
+        mGoals.stoopYaw = g.stoopYaw;
+    }
+    mGoals.squat = std::max(mGoals.squat, g.squat);
 }
 
 Reflexes::Sensed Reflexes::sense(const SimCharacter &ch) const
