@@ -120,18 +120,6 @@ std::vector<ParamDef> groundParams()
             pFloat("Ground height", -100, 100, 0.0f), pFloat("Ground Size", -100, 100, 0.8f)};
 }
 
-class GetUpFromGround : public Behaviour {
-public:
-    void update(BehaviourContext &ctx, Muscles &) override
-    {
-        if (ctx.reflexes) {
-            ReflexGoals g;
-            g.recover = ctx.p.get("Effort", 1.0f);
-            ctx.reflexes->ask(g);
-        }
-    }
-};
-
 } // namespace
 
 void reg::falling(std::vector<BehaviourInfo> &out)
@@ -165,12 +153,6 @@ void reg::falling(std::vector<BehaviourInfo> &out)
                    {pFloat("Twist urgency", 0, 1, 0.5f), pFloat("Arms stiffness", 0, 1, 0.1f),
                     pFloat("Leg and torso stiffness", 0, 1, 0.5f)},
                    make<FallBackTwist<TwistArms::Passive>>()});
-    out.push_back({"Get Up From Ground",
-                   C::WholeBody,
-                   true,
-                   "Lying on the ground, rolls onto the front and pushes up onto hands and knees, in heaves.",
-                   {pFloat("Effort", 0, 1, 1.0f)},
-                   make<GetUpFromGround>()});
 }
 
 } // namespace rd

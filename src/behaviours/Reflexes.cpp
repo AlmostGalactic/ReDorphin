@@ -1,7 +1,6 @@
 #include "behaviours/Reflexes.h"
 
 #include "behaviours/Motor.h"
-#include "character/StandardCharacter.h"
 
 #include <cmath>
 
@@ -61,8 +60,6 @@ void Reflexes::reset(uint32_t seed)
     mArmLag = 0.05f + 0.15f * r.uniform();
     mLeadArm = r.uniform() < 0.5f ? 0 : 1;
     mBreathPeriod = 3.4f + 1.4f * r.uniform();
-    mDaze = 0.6f + 0.9f * r.uniform();
-    mEffort.seed(r.next());
     for (int i = 0; i < 4; ++i)
         mNoise[i].seed(r.next());
     for (int i = 0; i < 5; ++i)
@@ -76,8 +73,7 @@ void Reflexes::reset(uint32_t seed)
     mTimeToImpact = 1e9f;
     mGoals = mActive = ReflexGoals{};
     mFreeLeg = -1;
-    mRest = mDown = mDownFor = mRouse = mHeave = mStuck = 0;
-    mRollSide = -1;
+    mRest = 0;
 }
 
 Reflexes::Idle Reflexes::idle() const
@@ -104,7 +100,6 @@ void Reflexes::ask(const ReflexGoals &g)
     mGoals.squat = std::max(mGoals.squat, g.squat);
     if (g.freeLeg >= 0)
         mGoals.freeLeg = g.freeLeg;
-    mGoals.recover = std::max(mGoals.recover, g.recover);
 }
 
 Reflexes::Sensed Reflexes::sense(const SimCharacter &ch) const
@@ -247,10 +242,12 @@ void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, bool en
     }
 
     static const Pose relaxed = relaxedStandingPose();
+    measureBody(ch);
     float braced = tone + kAlert + kBrace * mThreat;
     float damping = 1.0f + mThreat;
     for (int i = 1; i < kNumParts; ++i)
-        set(ch, Part(i), relaxed.local[i], braced, damping);
+        // Off its feet there is no standing pose to hold; the body goes to where its joints rest.
+        set(ch, Part(i), slerp(mEquilibrium[i], relaxed.local[i], s.support), braced, damping);
 
     driveTrunkAndLegs(ch, tone);
     driveArms(ch, tone);
@@ -259,145 +256,9 @@ void Reflexes::update(SimCharacter &ch, PhysicsWorld &world, float tone, bool en
 
     mEngagement = approach(mEngagement, engaged ? 1.0f : 0.0f, 0.15f, 0.4f, dt);
     relax(ch, s, tone, dt);
-    driveRecovery(ch, s, dt);
 }
 
-void Reflexes::driveRecovery(SimCharacter &ch, const Sensed &s, float dt)
-{
-    // Down is the trunk lying over, whatever is touching the ground; on hands and knees is still down.
-    float down = smoothstep((s.tilt - 0.9f) / 0.4f) * (1.0f - s.support);
-    mDown = approach(mDown, down, 0.2f, 0.2f, dt);
-    mDownFor = mDown > 0.5f ? mDownFor + dt : 0.0f;
-    // A moment dazed, longer after a harder fall, before the body starts righting itself.
-    float wants = mActive.recover * (1.0f - smoothstep(mThreat / 0.5f));
-    float ready = mDown > 0.5f ? smoothstep((mDownFor - mDaze - mThreat) / 1.2f) : 0.0f;
-    mRouse = approach(mRouse, wants * ready, 0.5f, 0.3f, dt);
-    if (mRouse < 0.01f) {
-        mRollSide = -1;
-        return;
-    }
-    // It comes in heaves: a push, a breath, another push, each a little different.
-    mHeave += dt * 2.0f * kPi * 0.45f * (1.0f + 0.35f * mEffort.sample(mTime * 0.3f));
-    float effort = mRouse * lerp(0.3f, 1.0f, smoothstep(0.5f + 0.8f * std::sin(mHeave)));
-
-    const CharacterDef &def = ch.def();
-    float size = bodyScale(def);
-    Quat chest = ch.rotation(Part::UpperSpine);
-    Vec3 front = chest * Vec3::sAxisZ();
-    Vec3 left = chest * Vec3::sAxisX();
-    Vec3 headward = horizontal(chest * Vec3::sAxisY()).NormalizedOr(horizontal(front));
-    float face = front.GetY();
-    float ground = 1e9f;
-    for (int i = 0; i < kNumParts; ++i)
-        ground = std::min(ground, ch.centreOfMass(Part(i)).GetY());
-    ground -= 0.04f * size;
-
-    // On the back, the head comes up and the body follows it over onto one side, the shoulders
-    // first; face down, the hands and knees come under the body and push it up.
-    float onBack = smoothstep((face + 0.1f) / 0.6f);
-    float faceDown = smoothstep((-face - 0.1f) / 0.3f);
-    if (mRollSide < 0 || onBack < 0.2f) {
-        mRollSide = left.GetY() < -0.15f ? 0 : left.GetY() > 0.15f ? 1 : mLeadArm;
-        mStuck = 0;
-    }
-    // Getting nowhere rolling one way, it tries the other.
-    mStuck = face > 0.5f ? mStuck + dt * effort : 0.0f;
-    if (mStuck > 3.5f) {
-        mRollSide = 1 - mRollSide;
-        mStuck = 0;
-    }
-    float sgn = mRollSide == 0 ? 1.0f : -1.0f;
-    Vec3 rollDir = horizontal(left * sgn + front * (1.0f - std::max(face, 0.0f))).NormalizedOr(headward);
-
-    auto drive = [&](Part p, Quat q, float k, float w) {
-        if (w <= 0.0f)
-            return;
-        JointDrive &d = ch.drives()[idx(p)];
-        d.target = slerp(d.target, q, w).Normalized();
-        d.stiffness = lerp(d.stiffness, k, w);
-        d.damping = lerp(d.damping, 1.0f, w);
-    };
-    const Vec3 X = Vec3::sAxisX(), Y = Vec3::sAxisY(), Z = Vec3::sAxisZ();
-    // A hand on its way somewhere goes over the top, not dragged along the ground.
-    auto arc = [&](Vec3 from, Vec3 to, float height) {
-        return height * size * clamp01(horizontal(to - from).Length() / (0.2f * size));
-    };
-
-    float roll = onBack * effort;
-    if (roll > 0.0f) {
-        for (Part p : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine}) {
-            const JointDef &j = def.part(p).joint;
-            float twist = sgn > 0 ? j.twistMax : -j.twistMin;
-            drive(p, Quat::sRotation(Y, sgn * 0.9f * twist) * Quat::sRotation(X, 0.3f), 0.6f, roll);
-        }
-        Quat nod = Quat::sRotation(Y, sgn * 0.35f) * Quat::sRotation(X, 0.3f);
-        drive(Part::Neck, nod, 0.45f, roll);
-        drive(Part::Head, nod, 0.45f, roll);
-        for (Side side : {Side::Left, Side::Right}) {
-            bool under = (side == Side::Left) == (mRollSide == 0);
-            Limb a = armOf(side);
-            Limb g = legOf(side);
-            Vec3 shoulder = ch.pivot(a.upper);
-            Vec3 target;
-            if (under)
-                // Out of the way above the head, so the body rolls over it rather than onto it.
-                target = shoulder + headward * (0.35f * size) + rollDir * (0.2f * size);
-            else
-                // Across the body to the ground beyond, pulling the shoulders round.
-                target = ch.pivot(armOf(mRollSide == 0 ? Side::Left : Side::Right).upper) + rollDir * (0.25f * size) +
-                         headward * (0.1f * size);
-            target.SetY(ground + 0.05f * size + arc(ch.centreOfMass(a.end), target, 0.25f));
-            TwoBoneResult ik = armTo(ch, side, target, -headward + Vec3(0, 0.3f, 0), 0.95f);
-            float k = under ? 0.3f : 0.6f;
-            drive(a.upper, ik.upperLocal, k, roll);
-            drive(a.lower, ik.lowerLocal, k * 0.8f, roll);
-            // The top knee comes up and over, the foot pushing off to bring the hips round.
-            float s2 = side == Side::Left ? 1.0f : -1.0f;
-            if (under) {
-                drive(g.upper, Quat::sRotation(X, -0.4f), 0.2f, roll);
-                drive(g.lower, Quat::sRotation(X, 0.6f), 0.2f, roll);
-            } else {
-                drive(g.upper, Quat::sRotation(Z, -s2 * 0.35f) * Quat::sRotation(X, -1.0f), 0.45f, roll);
-                drive(g.lower, Quat::sRotation(X, 1.5f), 0.35f, roll);
-            }
-        }
-    }
-
-    float push = faceDown * effort;
-    if (push > 0.0f) {
-        // The knees draw in under the hips as the arms press, all the way once the chest is up.
-        float chestUp = ch.centreOfMass(Part::UpperSpine).GetY() - ground;
-        float tuck = push * lerp(0.6f, 1.0f, smoothstep((chestUp - 0.18f * size) / (0.15f * size)));
-        for (Part p : {Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine})
-            drive(p, Quat::sIdentity(), 0.7f, push);
-        Quat lift = Quat::sRotation(X, -0.25f);
-        drive(Part::Neck, lift, 0.4f, push);
-        drive(Part::Head, lift, 0.4f, push);
-        for (Side side : {Side::Left, Side::Right}) {
-            Limb a = armOf(side);
-            Limb g = legOf(side);
-            float out = side == Side::Left ? 1.0f : -1.0f;
-            Vec3 shoulder = ch.pivot(a.upper);
-            Vec3 lateral = horizontal(left * out).NormalizedOr(left * out);
-            // Hands planted under the shoulders and pressed down, so the arms straighten.
-            Vec3 target = shoulder + lateral * (0.12f * size) + headward * (0.05f * size);
-            // Lifted and placed first, then pressed until the arm is straight.
-            float off = clamp01(horizontal(ch.centreOfMass(a.end) - target).Length() / (0.15f * size));
-            float armLength = (ch.pivot(a.lower) - shoulder).Length() + (ch.pivot(a.end) - ch.pivot(a.lower)).Length();
-            target.SetY(lerp(ground + arc(ch.centreOfMass(a.end), target, 0.12f), shoulder.GetY() - armLength,
-                             effort * (1.0f - off)));
-            TwoBoneResult ik = armTo(ch, side, target, -headward + lateral * 0.5f, 0.99f);
-            drive(a.upper, ik.upperLocal, 1.6f, push);
-            drive(a.lower, ik.lowerLocal, 2.0f, push);
-            drive(a.shoulderOrHip, Quat::sIdentity(), 0.6f, push);
-            drive(g.upper, Quat::sRotation(X, -1.35f), 0.7f, tuck);
-            drive(g.lower, Quat::sRotation(X, 1.7f), 0.6f, tuck);
-            drive(g.end, Quat::sIdentity(), 0.3f, push);
-        }
-    }
-}
-
-void Reflexes::relax(SimCharacter &ch, const Sensed &s, float tone, float dt)
+void Reflexes::measureBody(const SimCharacter &ch)
 {
     const CharacterDef &def = ch.def();
     if (mBodyOf != &def) {
@@ -428,12 +289,16 @@ void Reflexes::relax(SimCharacter &ch, const Sensed &s, float tone, float dt)
         }
     }
 
+}
+
+void Reflexes::relax(SimCharacter &ch, const Sensed &s, float tone, float dt)
+{
     // Down on the ground with nothing coming, a conscious body lets go of holding itself up.
     bool trunkDown = false;
     for (Part p : {Part::Pelvis, Part::LowerSpine, Part::MiddleSpine, Part::UpperSpine, Part::Head})
         trunkDown |= ch.contact(p).touchingEnvironment;
-    float lying = trunkDown ? (1.0f - s.support) * (1.0f - smoothstep((s.comVel.Length() - 0.5f) / 1.0f)) : 0.0f;
-    mRest = approach(mRest, lying * (1.0f - smoothstep(mThreat / 0.4f)), 0.5f, 0.1f, dt);
+    float lying = trunkDown ? 1.0f - s.support : 0.0f;
+    mRest = approach(mRest, lying * (1.0f - smoothstep(mThreat / 0.4f)), 0.2f, 0.1f, dt);
 
     // Left to itself, with no behaviour running, the character is close to a limp ragdoll.
     float limp = std::max(1.0f - lerp(kPassive, 1.0f, mEngagement), mRest);
@@ -442,8 +307,6 @@ void Reflexes::relax(SimCharacter &ch, const Sensed &s, float tone, float dt)
     float hold = kRestHold * tone / kDefaultTone;
     for (int i = 1; i < kNumParts; ++i) {
         float w = limp;
-        if (Part(i) == Part::Neck || Part(i) == Part::Head)
-            w *= 0.7f;
         JointDrive &d = ch.drives()[i];
         d.target = slerp(d.target, mEquilibrium[i], w);
         d.stiffness = lerp(d.stiffness, hold * mHold[i], w);
